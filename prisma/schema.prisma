@@ -1,0 +1,45 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider = "postgresql"
+}
+model Source {
+  id        String     @id @default(cuid())
+  title     String
+  rawText   String
+  type      String     // text | md | pdf
+  status    String     @default("PENDING") // PENDING | PROCESSING | DONE | FAILED
+  createdAt DateTime   @default(now())
+  citations Citation[]
+}
+
+model Node {
+  id        String                 @id @default(cuid())
+  label     String
+  embedding Unsupported("vector(768)")?
+  parentId  String?
+  parent    Node?                  @relation("Tree", fields: [parentId], references: [id], onDelete: SetNull)
+  children  Node[]                 @relation("Tree")
+  citations Citation[]
+  createdAt DateTime               @default(now())
+  updatedAt DateTime               @updatedAt
+}
+
+model Citation {
+  id       String @id @default(cuid())
+  nodeId   String
+  sourceId String
+  node     Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  source   Source @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  @@unique([nodeId, sourceId])
+}
+
+model GraphEvent {          // FR-12: audit/version history
+  id        String   @id @default(cuid())
+  type      String   // NODE_CREATED | NODE_MERGED | NODE_DELETED ...
+  payload   Json
+  createdAt DateTime @default(now())
+}

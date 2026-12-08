@@ -1,0 +1,97 @@
+import "dotenv/config";
+import { Worker } from "bullmq";
+import { ZodError } from "zod";
+import { prisma } from "../lib/db";
+import { connection } from "../lib/queue";
+import { chunkText } from "../lib/chunk";
+import { extractTree, embed, type Tree } from "../lib/llm";
+import { Prisma } from "@prisma/client";
+
+async function findSimilar(vec: number[], exclude: string[]) {
+  const lit = `[${vec.join(",")}]`;
+  const notIn = exclude.length ? Prisma.sql`AND id NOT IN (${Prisma.join(exclude)})` : Prisma.empty;
+  const rows = await prisma.$queryRaw<{ id: string; label: string; sim: number }[]>`
+    SELECT id, label, 1 - (embedding <=> ${lit}::vector) AS sim
+    FROM "Node"
+    WHERE embedding IS NOT NULL ${notIn}
+    ORDER BY embedding <=> ${lit}::vector
+    LIMIT 1`;
+  return rows[0];
+}
+
+const THRESHOLD = Number(process.env.MERGE_THRESHOLD ?? 0.95);
+
+async function graft(
+  tree: Tree,
+  parentId: string | null,
+  sourceId: string,
+  ancestors: string[] = []
+) {
+  const vec = await embed(tree.label);
+  const hit = await findSimilar(vec, ancestors); // never merge into own ancestors
+  console.log(
+    `[match] "${tree.label}" ~ "${hit?.label ?? "-"}" sim=${hit ? Number(hit.sim).toFixed(3) : "-"}`
+  );
+  let nodeId: string;
+
+  if (hit && Number(hit.sim) >= THRESHOLD) {
+    nodeId = hit.id; // FR-9: merge into existing node
+    await prisma.graphEvent.create({
+      data: { type: "NODE_MERGED", payload: { nodeId, label: tree.label, mergedInto: hit.label, sim: Number(hit.sim), sourceId } },
+    });
+  } else {
+    const node = await prisma.node.create({ data: { label: tree.label, parentId } }); // FR-10
+    const lit = `[${vec.join(",")}]`;
+    await prisma.$executeRaw`UPDATE "Node" SET embedding = ${lit}::vector WHERE id = ${node.id}`;
+    nodeId = node.id;
+    await prisma.graphEvent.create({
+      data: { type: "NODE_CREATED", payload: { nodeId, label: tree.label, parentId, sourceId } },
+    });
+  }
+
+  await prisma.citation.upsert({
+    where: { nodeId_sourceId: { nodeId, sourceId } },
+    create: { nodeId, sourceId },
+    update: {},
+  });
+
+  for (const child of tree.children) {
+    await graft(child, nodeId, sourceId, [...ancestors, nodeId]);
+  }
+}
+
+const worker = new Worker(
+  "ingest",
+  async (job) => {
+    const { sourceId } = job.data as { sourceId: string };
+    const source = await prisma.source.findUniqueOrThrow({ where: { id: sourceId } });
+    await prisma.source.update({ where: { id: sourceId }, data: { status: "PROCESSING" } });
+
+    for (const chunk of chunkText(source.rawText)) {
+      let tree: Tree;
+      try {
+        tree = await extractTree(chunk);
+      } catch (e) {
+        // FR-6: malformed LLM output is logged and skipped; API/rate-limit errors are rethrown so BullMQ retries
+        if (e instanceof SyntaxError || e instanceof ZodError) {
+          console.error(`[worker] malformed LLM output for source ${sourceId}, skipping chunk`, e.message);
+          continue;
+        }
+        throw e;
+      }
+      await graft(tree, null, sourceId);
+    }
+
+    await prisma.source.update({ where: { id: sourceId }, data: { status: "DONE" } });
+  },
+  { connection, concurrency: 1 }
+);
+
+worker.on("failed", async (job, err) => {
+  console.error("[worker] job failed:", err.message);
+  if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) {
+    await prisma.source.update({ where: { id: job.data.sourceId }, data: { status: "FAILED" } });
+  }
+});
+
+console.log("[worker] listening for ingest jobs");
