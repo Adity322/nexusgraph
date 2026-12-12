@@ -1,5 +1,20 @@
-export type CNode = { id: string; label: string; parentId: string | null; mentions: number };
-export type Placed = CNode & { depth: number; x: number; y: number; isCenter?: boolean };
+export type CNode = {
+  id: string;
+  label: string;
+  parentId: string | null;
+  mentions: number;
+  x?: number | null;
+  y?: number | null;
+  color?: string | null;
+  icon?: string | null;
+};
+
+export type Placed = Omit<CNode, "x" | "y"> & {
+  depth: number;
+  x: number;
+  y: number;
+  isCenter?: boolean;
+};
 
 export const NODE_W = 220;
 export const NODE_H = 64;
@@ -24,16 +39,21 @@ export function layoutMindMap(title: string, nodes: CNode[]): Placed[] {
 
   const place = (n: CNode, depth: number): number => {
     const children = kids.get(n.id) ?? [];
-    let y: number;
+    let autoY: number;
     if (children.length === 0) {
-      y = cursor;
+      autoY = cursor;
       cursor += NODE_H + GAP_Y;
     } else {
       const ys = children.map((c) => place(c, depth + 1));
-      y = (ys[0] + ys[ys.length - 1]) / 2;
+      autoY = (ys[0] + ys[ys.length - 1]) / 2;
     }
-    out.push({ ...n, depth, x: depth * (NODE_W + GAP_X), y });
-    return y;
+    const autoX = depth * (NODE_W + GAP_X);
+    const saved = n.x != null && n.y != null;
+    const { x: _sx, y: _sy, ...rest } = n;
+    void _sx;
+    void _sy;
+    out.push({ ...rest, depth, x: saved ? (n.x as number) : autoX, y: saved ? (n.y as number) : autoY });
+    return autoY;
   };
 
   if (roots.length === 1) {

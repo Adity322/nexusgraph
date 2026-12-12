@@ -8,9 +8,12 @@ export async function GET(_: Request, { params }: Ctx) {
   const source = await prisma.source.findUnique({
     where: { id },
     select: {
-      id: true, title: true, status: true, createdAt: true,
+      id: true,
+      title: true,
+      status: true,
+      createdAt: true,
       nodes: {
-        select: { id: true, label: true, parentId: true, mentions: true },
+        select: { id: true, label: true, parentId: true, mentions: true, x: true, y: true, color: true, icon: true },
         orderBy: { createdAt: "asc" },
       },
     },

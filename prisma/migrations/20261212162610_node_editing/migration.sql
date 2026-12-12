@@ -1,0 +1,5 @@
+-- AlterTable
+ALTER TABLE "Node" ADD COLUMN     "color" TEXT,
+ADD COLUMN     "icon" TEXT,
+ADD COLUMN     "x" DOUBLE PRECISION,
+ADD COLUMN     "y" DOUBLE PRECISION;

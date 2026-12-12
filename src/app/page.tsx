@@ -4,6 +4,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import StatusPill from "@/components/StatusPill";
+import ConfirmDialog from "@/components/ConfirmDialog";
+import Toast from "@/components/Toast";
+import { useToast } from "@/lib/useToast";
 
 type Canvas = { id: string; title: string; status: string; createdAt: string; nodeCount: number };
 
@@ -36,7 +39,9 @@ export default function Home() {
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-
+  const { toast, show, hide } = useToast();
+  const [pendingDelete, setPendingDelete] = useState<Canvas | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const load = useCallback(async () => {
     try {
       const r = await fetch("/api/canvases", { cache: "no-store" });
@@ -50,6 +55,27 @@ export default function Home() {
   useEffect(() => {
     load();
   }, [load]);
+useEffect(() => {
+  const m = sessionStorage.getItem("nexus-toast");
+  if (m) {
+    sessionStorage.removeItem("nexus-toast");
+    show(m);
+  }
+}, [show]);
+  // refresh the list when you come back to this page or tab
+  useEffect(() => {
+    const refresh = () => {
+      if (!document.hidden) load();
+    };
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [load]);
 
   // keep the list fresh while something is still being extracted
   useEffect(() => {
@@ -57,6 +83,16 @@ export default function Home() {
     const t = setInterval(load, 3000);
     return () => clearInterval(t);
   }, [canvases, load]);
+
+  // Escape closes the modal
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
 
   async function create() {
     setError("");
@@ -79,6 +115,13 @@ export default function Home() {
       }
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error ?? "failed");
+
+      // reset everything so the form is clean when you come back
+      setOpen(false);
+      setBusy(false);
+      setTitle("");
+      setText("");
+      setFile(null);
       router.push(`/canvas/${j.id}`);
     } catch (e) {
       setError(e instanceof Error && e.message !== "failed" ? e.message : "Something went wrong. Please try again.");
@@ -94,12 +137,22 @@ export default function Home() {
     if (!title) setTitle(f.name.replace(/\.[^.]+$/, ""));
   }
 
-  async function remove(id: string) {
-    if (!confirm("Delete this canvas? This cannot be undone.")) return;
-    await fetch(`/api/canvases/${id}`, { method: "DELETE" });
+ async function confirmRemove() {
+  const c = pendingDelete;
+  if (!c) return;
+  setDeleting(true);
+  try {
+    const r = await fetch(`/api/canvases/${c.id}`, { method: "DELETE" });
+    if (!r.ok) throw new Error("delete failed");
+    show(`Deleted canvas "${c.title}"`);
     load();
+  } catch {
+    show("Could not delete the canvas. Please try again.", "error");
+  } finally {
+    setDeleting(false);
+    setPendingDelete(null);
   }
-
+}
   return (
     <main className="mx-auto max-w-6xl px-6 pb-24">
       <header className="flex items-center justify-between py-6">
@@ -118,7 +171,10 @@ export default function Home() {
           <span className="text-lg font-semibold tracking-tight text-white">NexusGraph</span>
         </div>
         <button
-          onClick={() => setOpen(true)}
+          onClick={() => {
+            setError("");
+            setOpen(true);
+          }}
           className="rounded-xl px-4 py-2 text-sm font-semibold text-white shadow-lg transition hover:brightness-110"
           style={{ background: "linear-gradient(135deg,#7c5cff,#5b8cff)" }}
         >
@@ -163,7 +219,7 @@ export default function Home() {
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  remove(c.id);
+                  setPendingDelete(c);
                 }}
                 className="absolute right-3 top-3 rounded-lg border border-white/10 px-2 py-1 text-xs text-slate-400 opacity-0 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
               >
@@ -187,12 +243,20 @@ export default function Home() {
       {open && (
         <div
           className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 backdrop-blur-sm"
-          onClick={() => !busy && setOpen(false)}
+          onClick={() => setOpen(false)}
         >
           <div
-            className="w-full max-w-xl rounded-3xl border border-white/10 bg-[#0d0f17] p-6 shadow-2xl"
+            className="relative w-full max-w-xl rounded-3xl border border-white/10 bg-[#0d0f17] p-6 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
+            <button
+              onClick={() => setOpen(false)}
+              aria-label="Close"
+              className="absolute right-4 top-4 rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
+            >
+              x
+            </button>
+
             <h2 className="text-xl font-semibold text-white">New canvas</h2>
             <p className="mt-1 text-sm text-slate-400">Name it, add your notes or a file, and we will build the map.</p>
 
@@ -239,7 +303,6 @@ export default function Home() {
             <div className="mt-5 flex justify-end gap-3">
               <button
                 onClick={() => setOpen(false)}
-                disabled={busy}
                 className="rounded-xl border border-white/10 px-4 py-2 text-sm text-slate-300 hover:bg-white/5"
               >
                 Cancel
@@ -256,6 +319,15 @@ export default function Home() {
           </div>
         </div>
       )}
+      <Toast toast={toast} onClose={hide} />
+<ConfirmDialog
+  open={!!pendingDelete}
+  title={`Delete "${pendingDelete?.title ?? ""}"?`}
+  message={`This canvas and its ${pendingDelete?.nodeCount ?? 0} concepts will be permanently deleted. This cannot be undone.`}
+  busy={deleting}
+  onConfirm={confirmRemove}
+  onCancel={() => setPendingDelete(null)}
+/>
     </main>
   );
 }

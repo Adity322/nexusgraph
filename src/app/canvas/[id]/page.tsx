@@ -10,16 +10,38 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import StatusPill from "@/components/StatusPill";
+import ConfirmDialog from "@/components/ConfirmDialog";
+import Toast from "@/components/Toast";
+import { useToast } from "@/lib/useToast";
 import { layoutMindMap, NODE_W, NODE_H, type CNode } from "@/lib/layout";
 
 const PALETTE = ["#a78bfa", "#38bdf8", "#34d399", "#fbbf24", "#fb7185", "#f472b6"];
+const ICONS = ["💡", "📌", "⭐", "🔥", "⚠️", "✅", "❓", "📚", "🔗", "🎯"];
 const colorFor = (d: number) => PALETTE[d % PALETTE.length];
+const JSON_HEADERS = { "Content-Type": "application/json" };
 
-type ConceptData = { label: string; depth: number; mentions: number; isCenter: boolean };
+type ConceptData = {
+  label: string; depth: number; mentions: number; isCenter: boolean;
+  color?: string | null; icon?: string | null;
+};
 type Api = { id: string; title: string; status: string; createdAt: string; nodes: CNode[] };
+type Pending = { kind: "node" | "canvas"; title: string; message: string };
+
+function subtreeIds(nodes: CNode[], rootId: string): string[] {
+  const kids = new Map<string, string[]>();
+  for (const n of nodes) if (n.parentId) kids.set(n.parentId, [...(kids.get(n.parentId) ?? []), n.id]);
+  const out: string[] = [];
+  const stack = [rootId];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    out.push(cur);
+    stack.push(...(kids.get(cur) ?? []));
+  }
+  return out;
+}
 
 function ConceptNode({ data, selected }: NodeProps<Node<ConceptData>>) {
-  const c = colorFor(data.depth);
+  const c = data.color ?? colorFor(data.depth);
   return (
     <div
       className="flex items-center gap-3 rounded-2xl border px-4 py-3 backdrop-blur-xl transition-shadow"
@@ -32,7 +54,11 @@ function ConceptNode({ data, selected }: NodeProps<Node<ConceptData>>) {
       }}
     >
       <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
-      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: c, boxShadow: `0 0 12px ${c}` }} />
+      {data.icon ? (
+        <span className="shrink-0 text-base leading-none">{data.icon}</span>
+      ) : (
+        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: c, boxShadow: `0 0 12px ${c}` }} />
+      )}
       <span className={`flex-1 leading-snug text-slate-100 ${data.isCenter ? "text-[15px] font-semibold" : "text-sm font-medium"}`}>
         {data.label}
       </span>
@@ -56,21 +82,29 @@ function CanvasInner() {
   const [data, setData] = useState<Api | null>(null);
   const [missing, setMissing] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [doneMsg, setDoneMsg] = useState("");
+  const [perm, setPerm] = useState<NotificationPermission | "unsupported">("default");
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<ConceptData>>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const lastCount = useRef(0);
-  const [doneMsg, setDoneMsg] = useState("");
-const [perm, setPerm] = useState<NotificationPermission | "unsupported">("default");
+  const prevStatus = useRef<string | null>(null);
+  const selRef = useRef<string | null>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
 
-useEffect(() => {
-  setPerm(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
-}, []);
+  const { toast, show, hide } = useToast();
+  const flash = useCallback((m: string) => show(m, "error"), [show]);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
-async function enableNotify() {
-  const p = await Notification.requestPermission();
-  setPerm(p);
-}
-const prevStatus = useRef<string | null>(null);
+  useEffect(() => {
+    setPerm(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
+  }, []);
+
+  async function enableNotify() {
+    const p = await Notification.requestPermission();
+    setPerm(p);
+  }
 
   // load once, then poll while the worker is still extracting
   useEffect(() => {
@@ -97,35 +131,41 @@ const prevStatus = useRef<string | null>(null);
   }, [id]);
 
   const placed = useMemo(() => (data ? layoutMindMap(data.title, data.nodes) : []), [data]);
-  // completion: banner, fit the map into view, desktop notification if the tab is hidden
-useEffect(() => {
-  if (!data) return;
-  const was = prevStatus.current;
-  prevStatus.current = data.status;
-  if ((was === "PENDING" || was === "PROCESSING") && data.status === "DONE") {
-    setDoneMsg(`Your map is ready: ${data.nodes.length} concepts extracted`);
-    setTimeout(() => fitView({ duration: 600, padding: 0.25 }), 150);
-    if (document.hidden && typeof Notification !== "undefined" && Notification.permission === "granted") {
-      new Notification("NexusGraph: map ready", {
-        body: `${data.title} - ${data.nodes.length} concepts extracted`,
-      });
-    }
-  }
-}, [data, fitView]);
 
-// tab title shows progress even from another tab
-useEffect(() => {
-  if (!data) return;
-  const label = data.status === "DONE" ? "Ready" : data.status === "FAILED" ? "Failed" : "Extracting...";
-  document.title = `${label} | ${data.title}`;
-}, [data]);
+  // completion: banner, fit the map into view, desktop notification if the tab is hidden
+  useEffect(() => {
+    if (!data) return;
+    const was = prevStatus.current;
+    prevStatus.current = data.status;
+    if ((was === "PENDING" || was === "PROCESSING") && data.status === "DONE") {
+      setDoneMsg(`Your map is ready: ${data.nodes.length} concepts extracted`);
+      setTimeout(() => fitView({ duration: 600, padding: 0.25 }), 150);
+      if (document.hidden && typeof Notification !== "undefined" && Notification.permission === "granted") {
+        new Notification("NexusGraph: map ready", {
+          body: `${data.title} - ${data.nodes.length} concepts extracted`,
+        });
+      }
+    }
+  }, [data, fitView]);
+
+  // tab title shows progress even from another tab
+  useEffect(() => {
+    if (!data) return;
+    const label = data.status === "DONE" ? "Ready" : data.status === "FAILED" ? "Failed" : "Extracting...";
+    document.title = `${label} | ${data.title}`;
+  }, [data]);
+
   useEffect(() => {
     setNodes(
       placed.map((p) => ({
         id: p.id,
         type: "concept",
         position: { x: p.x, y: p.y },
-        data: { label: p.label, depth: p.depth, mentions: p.mentions, isCenter: !!p.isCenter },
+        selected: p.id === selRef.current,
+        data: {
+          label: p.label, depth: p.depth, mentions: p.mentions, isCenter: !!p.isCenter,
+          color: p.color, icon: p.icon,
+        },
       }))
     );
     setEdges(
@@ -136,7 +176,7 @@ useEffect(() => {
           source: p.parentId!,
           target: p.id,
           type: "default",
-          style: { stroke: colorFor(p.depth), strokeOpacity: 0.45, strokeWidth: 1.6 },
+          style: { stroke: p.color ?? colorFor(p.depth), strokeOpacity: 0.45, strokeWidth: 1.6 },
         }))
     );
     if (placed.length !== lastCount.current) {
@@ -148,6 +188,7 @@ useEffect(() => {
 
   const select = useCallback(
     (nid: string | null) => {
+      selRef.current = nid;
       setSelectedId(nid);
       setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === nid })));
     },
@@ -158,10 +199,92 @@ useEffect(() => {
   const parent = selected?.parentId ? data?.nodes.find((n) => n.id === selected.parentId) : null;
   const children = selected ? (data?.nodes.filter((n) => n.parentId === selected.id) ?? []) : [];
 
-  async function remove() {
-    if (!confirm("Delete this canvas? This cannot be undone.")) return;
-    await fetch(`/api/canvases/${id}`, { method: "DELETE" });
-    router.push("/");
+  useEffect(() => {
+    setDraft(selected?.label ?? "");
+  }, [selected?.id, selected?.label]);
+
+  const updateNode = useCallback(
+    async (nid: string, patch: Partial<Pick<CNode, "label" | "color" | "icon">>) => {
+      setData((d) => d && { ...d, nodes: d.nodes.map((n) => (n.id === nid ? { ...n, ...patch } : n)) });
+      const r = await fetch(`/api/nodes/${nid}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(patch) });
+      if (!r.ok) flash("Could not save that change");
+    },
+    [flash]
+  );
+
+  function commitLabel() {
+    if (!selected) return;
+    const v = draft.trim();
+    if (!v) return setDraft(selected.label);
+    if (v !== selected.label) updateNode(selected.id, { label: v });
+  }
+
+  const savePosition = useCallback(
+    async (nid: string, pos: { x: number; y: number }) => {
+      if (nid === "__center__") return; // the synthetic title node is not stored
+      setData((d) => d && { ...d, nodes: d.nodes.map((n) => (n.id === nid ? { ...n, x: pos.x, y: pos.y } : n)) });
+      const r = await fetch(`/api/nodes/${nid}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(pos) });
+      if (!r.ok) flash("Could not save the position");
+    },
+    [flash]
+  );
+
+  function askDeleteNode() {
+    if (!selected || !data) return;
+    const subs = subtreeIds(data.nodes, selected.id).length - 1;
+    setPending({
+      kind: "node",
+      title: `Delete "${selected.label}"?`,
+      message:
+        subs > 0
+          ? `This also removes its ${subs} sub-concept${subs === 1 ? "" : "s"}. This cannot be undone.`
+          : "This concept will be removed from the map. This cannot be undone.",
+    });
+  }
+
+  function askDeleteCanvas() {
+    setPending({
+      kind: "canvas",
+      title: `Delete "${data?.title ?? "this canvas"}"?`,
+      message: `The whole map and its ${data?.nodes.length ?? 0} concepts will be permanently deleted. This cannot be undone.`,
+    });
+  }
+
+  async function confirmDelete() {
+    const p = pending;
+    if (!p) return;
+    setDeleting(true);
+    try {
+      if (p.kind === "node") {
+        if (!selected || !data) throw new Error("nothing selected");
+        const gone = subtreeIds(data.nodes, selected.id);
+        const label = selected.label;
+        const r = await fetch(`/api/nodes/${selected.id}`, { method: "DELETE" });
+        if (!r.ok) throw new Error("delete failed");
+        const set = new Set(gone);
+        select(null);
+        setData((d) => d && { ...d, nodes: d.nodes.filter((n) => !set.has(n.id)) });
+        show(gone.length > 1 ? `Deleted "${label}" and ${gone.length - 1} sub-concepts` : `Deleted "${label}"`);
+      } else {
+        const r = await fetch(`/api/canvases/${id}`, { method: "DELETE" });
+        if (!r.ok) throw new Error("delete failed");
+        sessionStorage.setItem("nexus-toast", `Deleted canvas "${data?.title ?? ""}"`);
+        router.push("/");
+      }
+      setPending(null);
+    } catch {
+      show("Could not delete. Please try again.", "error");
+      setPending(null);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  async function resetLayout() {
+    const r = await fetch(`/api/canvases/${id}/layout`, { method: "DELETE" });
+    if (!r.ok) return flash("Could not reset the layout");
+    setData((d) => d && { ...d, nodes: d.nodes.map((n) => ({ ...n, x: null, y: null })) });
+    setTimeout(() => fitView({ duration: 500, padding: 0.25 }), 150);
   }
 
   if (missing) {
@@ -189,48 +312,68 @@ useEffect(() => {
         </div>
         <StatusPill status={data?.status} />
         {working && perm === "default" && (
-  <button
-    onClick={enableNotify}
-    className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/5"
-  >
-    Notify me when ready
-  </button>
-)}
-        <button
-          onClick={remove}
-          className="ml-auto rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-400 hover:bg-white/5 hover:text-rose-300"
-        >
-          Delete
-        </button>
+          <button
+            onClick={enableNotify}
+            className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/5"
+          >
+            Notify me when ready
+          </button>
+        )}
+        <div className="ml-auto flex items-center gap-2">
+          <button
+            onClick={resetLayout}
+            className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-300 hover:bg-white/5"
+          >
+            Reset layout
+          </button>
+          <button
+            onClick={askDeleteCanvas}
+            className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-400 hover:bg-white/5 hover:text-rose-300"
+          >
+            Delete
+          </button>
+        </div>
       </header>
 
       <div className="absolute inset-x-0 bottom-0 top-16">
         <ReactFlow
-  nodes={nodes}
-  edges={edges}
-  onNodesChange={onNodesChange}
-  onEdgesChange={onEdgesChange}
-  nodeTypes={nodeTypes}
-  colorMode="dark"
-  minZoom={0.15}
-  maxZoom={1.6}
-  fitView
-  fitViewOptions={{ padding: 0.25 }}
-  nodesConnectable={false}
-  panOnDrag
-  panOnScroll
-  zoomOnScroll={false}
-  onNodeClick={(_, n) => select(n.id)}
-  onPaneClick={() => select(null)}
-  className="!bg-transparent"
->
+          nodes={nodes}
+          edges={edges}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          nodeTypes={nodeTypes}
+          colorMode="dark"
+          minZoom={0.15}
+          maxZoom={1.6}
+          fitView
+          fitViewOptions={{ padding: 0.25 }}
+          nodesConnectable={false}
+          deleteKeyCode={null}
+          panOnDrag
+          panOnScroll
+          zoomOnScroll={false}
+          onNodeClick={(_, n) => select(n.id)}
+          onNodeDoubleClick={(_, n) => {
+            select(n.id);
+            setTimeout(() => {
+              nameRef.current?.focus();
+              nameRef.current?.select();
+            }, 60);
+          }}
+          onNodeDragStop={(_, n) => savePosition(n.id, n.position)}
+          onPaneClick={() => select(null)}
+          className="!bg-transparent"
+        >
           <Background variant={BackgroundVariant.Dots} gap={24} size={1.3} color="rgba(255,255,255,0.09)" />
           <Controls showInteractive={false} position="bottom-left" />
           <MiniMap
             pannable
             zoomable
             position="bottom-right"
-            nodeColor={(n) => colorFor((n.data as ConceptData).depth)}
+            nodeColor={(n) => {
+              const d = n.data as ConceptData;
+              return d.color ?? colorFor(d.depth);
+            }}
             maskColor="rgba(7,8,13,0.75)"
             style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12 }}
           />
@@ -252,53 +395,141 @@ useEffect(() => {
           Extraction failed. Delete this canvas and try again in a minute.
         </div>
       )}
-     {doneMsg && (
-  <div className="absolute left-1/2 top-20 z-30 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-emerald-400/40 bg-emerald-500/15 px-4 py-3 text-sm text-emerald-200 shadow-2xl backdrop-blur-xl">
-    <span className="h-2 w-2 rounded-full bg-emerald-400" />
-    <span>{doneMsg}</span>
-    <button onClick={() => setDoneMsg("")} className="ml-2 text-xs opacity-70 hover:opacity-100">
-      Dismiss
-    </button>
-  </div>
-)}
 
+      {doneMsg && (
+        <div className="absolute left-1/2 top-20 z-30 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-emerald-400/40 bg-emerald-500/15 px-4 py-3 text-sm text-emerald-200 shadow-2xl backdrop-blur-xl">
+          <span className="h-2 w-2 rounded-full bg-emerald-400" />
+          <span>{doneMsg}</span>
+          <button onClick={() => setDoneMsg("")} className="ml-2 text-xs opacity-70 hover:opacity-100">
+            Dismiss
+          </button>
+        </div>
+      )}
 
-{data?.status === "DONE" && data.nodes.length === 0 && (
-  <div className="pointer-events-none absolute inset-0 top-16 z-10 grid place-items-center text-center">
-    <div>
-      <p className="font-medium text-white">No concepts were extracted</p>
-      <p className="mt-1 text-xs text-slate-500">The model returned nothing usable for this text. Try longer, more structured notes.</p>
-    </div>
-  </div>
-)}
+      {data?.status === "DONE" && data.nodes.length === 0 && (
+        <div className="pointer-events-none absolute inset-0 top-16 z-10 grid place-items-center text-center">
+          <div>
+            <p className="font-medium text-white">No concepts to show</p>
+            <p className="mt-1 text-xs text-slate-500">Nothing was extracted, or every concept was deleted.</p>
+          </div>
+        </div>
+      )}
 
       {selected && (
-        <aside className="absolute right-4 top-20 z-20 w-72 rounded-2xl border border-white/10 bg-[#0d0f17]/85 p-4 shadow-2xl backdrop-blur-xl">
-          <div className="flex items-start justify-between gap-2">
-            <h2 className="text-base font-semibold text-white">{selected.label}</h2>
-            <button onClick={() => select(null)} className="text-slate-400 hover:text-white">x</button>
+        <aside className="absolute right-4 top-20 z-20 max-h-[calc(100vh-7rem)] w-72 overflow-y-auto rounded-2xl border border-white/10 bg-[#0d0f17]/85 p-4 shadow-2xl backdrop-blur-xl">
+          <div className="flex items-center justify-between">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Concept</p>
+            <button onClick={() => select(null)} className="px-1 text-slate-400 hover:text-white">x</button>
           </div>
-          <p className="mt-1 text-xs text-slate-400">{parent ? `Under ${parent.label}` : "Top-level concept"}</p>
-          <div className="mt-3 flex flex-wrap gap-2 text-xs">
+
+          <label className="mt-3 block text-xs text-slate-400">Name</label>
+          <div className="mt-1.5 flex gap-2">
+            <input
+              ref={nameRef}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") commitLabel();
+                if (e.key === "Escape") setDraft(selected.label);
+              }}
+              maxLength={80}
+              placeholder="Concept name"
+              className="min-w-0 flex-1 rounded-lg border border-white/15 bg-white/[0.05] px-3 py-2 text-sm text-white outline-none focus:border-violet-400/60"
+            />
+            <button
+              onClick={commitLabel}
+              disabled={!draft.trim() || draft.trim() === selected.label}
+              className="rounded-lg px-3 py-2 text-sm font-semibold text-white disabled:opacity-40"
+              style={{ background: "linear-gradient(135deg,#7c5cff,#5b8cff)" }}
+            >
+              Save
+            </button>
+          </div>
+
+          <p className="mt-2 px-1 text-xs text-slate-400">{parent ? `Under ${parent.label}` : "Top-level concept"}</p>
+          <div className="mt-3 flex flex-wrap gap-2 px-1 text-xs">
             <span className="rounded-full border border-white/10 px-2.5 py-1 text-slate-300">Mentioned {selected.mentions}x</span>
             <span className="rounded-full border border-white/10 px-2.5 py-1 text-slate-300">{children.length} sub-concepts</span>
           </div>
+
+          <p className="mt-4 px-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">Color</p>
+          <div className="mt-2 flex flex-wrap gap-2 px-1">
+            <button
+              onClick={() => updateNode(selected.id, { color: null })}
+              title="Automatic"
+              className="h-6 w-6 rounded-full border text-[10px] text-slate-300"
+              style={{ borderColor: !selected.color ? "#fff" : "rgba(255,255,255,0.2)" }}
+            >
+              A
+            </button>
+            {PALETTE.map((c) => (
+              <button
+                key={c}
+                onClick={() => updateNode(selected.id, { color: c })}
+                className="h-6 w-6 rounded-full border-2"
+                style={{ background: c, borderColor: selected.color === c ? "#fff" : "transparent" }}
+              />
+            ))}
+          </div>
+
+          <p className="mt-4 px-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">Icon</p>
+          <div className="mt-2 flex flex-wrap gap-1.5 px-1">
+            <button
+              onClick={() => updateNode(selected.id, { icon: null })}
+              title="No icon"
+              className="h-7 w-7 rounded-lg border text-xs text-slate-300"
+              style={{ borderColor: !selected.icon ? "#fff" : "rgba(255,255,255,0.2)" }}
+            >
+              -
+            </button>
+            {ICONS.map((ic) => (
+              <button
+                key={ic}
+                onClick={() => updateNode(selected.id, { icon: ic })}
+                className="h-7 w-7 rounded-lg border text-sm"
+                style={{ borderColor: selected.icon === ic ? "#fff" : "rgba(255,255,255,0.2)" }}
+              >
+                {ic}
+              </button>
+            ))}
+          </div>
+
           {children.length > 0 && (
-            <ul className="mt-3 space-y-1">
-              {children.map((c) => (
-                <li key={c.id}>
-                  <button
-                    onClick={() => select(c.id)}
-                    className="w-full rounded-lg px-2.5 py-1.5 text-left text-sm text-slate-300 hover:bg-white/5"
-                  >
-                    {c.label}
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <>
+              <p className="mt-4 px-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">Sub-concepts</p>
+              <ul className="mt-1 space-y-0.5">
+                {children.map((c) => (
+                  <li key={c.id}>
+                    <button
+                      onClick={() => select(c.id)}
+                      className="w-full rounded-lg px-2.5 py-1.5 text-left text-sm text-slate-300 hover:bg-white/5"
+                    >
+                      {c.label}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
+
+          <button
+            onClick={askDeleteNode}
+            className="mt-5 w-full rounded-lg border border-rose-400/30 px-3 py-2 text-sm text-rose-300 hover:bg-rose-500/10"
+          >
+            Delete concept
+          </button>
         </aside>
       )}
+
+      <Toast toast={toast} onClose={hide} />
+      <ConfirmDialog
+        open={!!pending}
+        title={pending?.title ?? ""}
+        message={pending?.message ?? ""}
+        busy={deleting}
+        onConfirm={confirmDelete}
+        onCancel={() => setPending(null)}
+      />
     </div>
   );
 }

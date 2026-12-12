@@ -28,6 +28,10 @@ model Node {
   source    Source                 @relation(fields: [sourceId], references: [id], onDelete: Cascade)
   mentions  Int                    @default(1)
   citations Citation[]
+  x         Float?
+  y         Float?
+  color     String?
+  icon      String?
   createdAt DateTime               @default(now())
   updatedAt DateTime               @updatedAt
 
