@@ -1,18 +1,19 @@
 generator client {
-  provider        = "prisma-client-js"
-  previewFeatures = ["postgresqlExtensions"]
+  provider = "prisma-client-js"
 }
 
 datasource db {
   provider = "postgresql"
 }
+
 model Source {
   id        String     @id @default(cuid())
   title     String
   rawText   String
-  type      String     // text | md | pdf
-  status    String     @default("PENDING") // PENDING | PROCESSING | DONE | FAILED
+  type      String
+  status    String     @default("PENDING")
   createdAt DateTime   @default(now())
+  nodes     Node[]
   citations Citation[]
 }
 
@@ -23,9 +24,14 @@ model Node {
   parentId  String?
   parent    Node?                  @relation("Tree", fields: [parentId], references: [id], onDelete: SetNull)
   children  Node[]                 @relation("Tree")
+  sourceId  String
+  source    Source                 @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  mentions  Int                    @default(1)
   citations Citation[]
   createdAt DateTime               @default(now())
   updatedAt DateTime               @updatedAt
+
+  @@index([sourceId])
 }
 
 model Citation {
@@ -34,10 +40,11 @@ model Citation {
   sourceId String
   node     Node   @relation(fields: [nodeId], references: [id], onDelete: Cascade)
   source   Source @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+
   @@unique([nodeId, sourceId])
 }
 
-model GraphEvent {          // FR-12: audit/version history
+model GraphEvent {
   id        String   @id @default(cuid())
   type      String   // NODE_CREATED | NODE_MERGED | NODE_DELETED ...
   payload   Json

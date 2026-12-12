@@ -1,8 +1,14 @@
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
 
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY!,
+  httpOptions: { apiVersion: "v1beta" },
+});
 const DIM = Number(process.env.EMBED_DIM ?? 768);
+const MODELS = [process.env.GEMINI_MODEL, process.env.GEMINI_FALLBACK_MODEL].filter(
+  (m): m is string => Boolean(m)
+);
 
 export type Tree = { label: string; children: Tree[] };
 
@@ -22,6 +28,32 @@ function clean(t: Tree): Tree {
   return { label: t.label.trim(), children: t.children.map(clean) };
 }
 
+function isOverloaded(e: unknown) {
+  const status = (e as { status?: number })?.status;
+  if (status === 429 || status === 503) return true;
+  const msg = e instanceof Error ? e.message : String(e);
+  return /"code":\s*(429|503)|UNAVAILABLE|RESOURCE_EXHAUSTED/.test(msg);
+}
+
+async function generate(contents: string) {
+  if (MODELS.length === 0) throw new Error("GEMINI_MODEL is not set in .env");
+  let lastErr: unknown;
+  for (const model of MODELS) {
+    try {
+      return await ai.models.generateContent({
+        model,
+        contents,
+        config: { responseMimeType: "application/json", temperature: 0.2 },
+      });
+    } catch (e) {
+      lastErr = e;
+      if (!isOverloaded(e)) throw e; // real errors (bad key, 404) surface immediately
+      console.warn(`[llm] ${model} overloaded/rate-limited, trying next model`);
+    }
+  }
+  throw lastErr; // every model busy: BullMQ retries the whole job with backoff
+}
+
 export async function embed(text: string): Promise<number[]> {
   const res = await ai.models.embedContent({
     model: "gemini-embedding-001",
@@ -32,18 +64,15 @@ export async function embed(text: string): Promise<number[]> {
 }
 
 export async function extractTree(chunk: string): Promise<Tree> {
-  const res = await ai.models.generateContent({
-    model: process.env.GEMINI_MODEL!,
-    contents:
-      "Extract a hierarchical concept tree from the text below.\n" +
+  const res = await generate(
+    "Extract a hierarchical concept tree from the text below.\n" +
       "Rules:\n" +
       '- Each label is a short noun phrase of 1-4 words naming ONE concept (e.g. "Supervised Learning"), never a sentence or verb phrase.\n' +
       '- No filler or grouping labels such as "Related Concepts", "Overview", "Introduction" or "Key Points".\n' +
       "- Use Title Case. Use the most standard name for each concept.\n" +
       "- The root is the main topic; children are its subtopics. Max depth 4.\n" +
       'Return JSON only: {"label": string, "children": [...]}.\n\n' +
-      chunk,
-    config: { responseMimeType: "application/json", temperature: 0.2 },
-  });
+      chunk
+  );
   return clean(ConceptTree.parse(JSON.parse(res.text ?? "")));
 }
