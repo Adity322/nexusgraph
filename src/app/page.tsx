@@ -21,7 +21,6 @@ const gradText = {
 // Fixed on purpose: Cache Components disallows new Date() in a server component.
 const YEAR = 2026;
 
-const TECH = ["Next.js", "PostgreSQL", "pgvector", "Prisma", "BullMQ", "Redis", "Gemini", "Zod", "TypeScript", "React Flow"];
 
 const STATS = [
   { value: "4", label: "file formats supported" },
@@ -77,7 +76,6 @@ function SectionHead({ eyebrow, title }: { eyebrow: string; title: string }) {
 }
 
 export default function Landing() {
-  const marquee = [...TECH, ...TECH];
 
   return (
     <div className="relative min-h-screen overflow-x-clip">
@@ -92,12 +90,6 @@ export default function Landing() {
 
       {/* hero */}
       <section className="relative mx-auto max-w-6xl px-6 pb-16 pt-16 text-center md:pt-24">
-        <Reveal>
-          <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3.5 py-1.5 text-xs font-medium text-slate-300 backdrop-blur">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-            AI-powered semantic knowledge graph
-          </span>
-        </Reveal>
         <Reveal delay={80}>
           <h1 className="mx-auto mt-6 max-w-3xl text-4xl font-semibold leading-[1.08] tracking-tight text-white sm:text-6xl">
             Turn messy notes into a map you can <span style={gradText}>actually explore</span>.
@@ -128,20 +120,6 @@ export default function Landing() {
             </div>
           </div>
         </Reveal>
-      </section>
-
-      {/* tech strip */}
-      <section className="relative mx-auto max-w-5xl px-6 pb-4">
-        <p className="text-center text-xs uppercase tracking-[0.2em] text-slate-500">Built with</p>
-        <div className="mask-fade-x mt-5 overflow-hidden">
-          <div className="animate-marquee flex w-max gap-3">
-            {marquee.map((t, i) => (
-              <span key={i} className="rounded-full border border-white/10 bg-white/[0.03] px-4 py-1.5 text-sm text-slate-400">
-                {t}
-              </span>
-            ))}
-          </div>
-        </div>
       </section>
 
       {/* stats */}
