@@ -345,7 +345,7 @@ function CanvasInner() {
         const r = await fetch(`/api/canvases/${id}`, { method: "DELETE" });
         if (!r.ok) throw new Error("delete failed");
         sessionStorage.setItem("nexus-toast", `Deleted canvas "${data?.title ?? ""}"`);
-        router.push("/");
+        router.push("/dashboard");
       }
       setPending(null);
     } catch {
@@ -368,7 +368,7 @@ function CanvasInner() {
       <div className="grid min-h-screen place-items-center text-center">
         <div>
           <p className="text-lg font-medium text-white">Canvas not found</p>
-          <Link href="/" className="mt-3 inline-block text-sm text-violet-300 hover:text-violet-200">Back to canvases</Link>
+          <Link href="/dashboard" className="mt-3 inline-block text-sm text-violet-300 hover:text-violet-200">Back to canvases</Link>
         </div>
       </div>
     );
@@ -380,7 +380,7 @@ function CanvasInner() {
   return (
     <div className="fixed inset-0 bg-[#07080d]">
       <header className="absolute inset-x-0 top-0 z-20 flex h-16 items-center gap-4 border-b border-white/10 bg-[#07080d]/70 px-5 backdrop-blur-xl">
-        <Link href="/" className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-300 hover:bg-white/5">
+        <Link href="/dashboard" className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-300 hover:bg-white/5">
           Back
         </Link>
         <div className="min-w-0">
