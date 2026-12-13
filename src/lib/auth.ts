@@ -25,7 +25,7 @@ export const auth = betterAuth({
         html: `<div style="font-family:system-ui,sans-serif;max-width:480px">
           <h2>Verify your email</h2>
           <p>Hi ${user.name}, confirm your email to start using NexusGraph.</p>
-          <p><a href="${url}" style="display:inline-block;padding:10px 18px;background:#6d5cff;color:#fff;border-radius:8px;text-decoration:none">Verify email</a></p>
+          <p><a href="${url}" style="display:inline-block;padding:10px 18px;background:#10b981;color:#fff;border-radius:8px;text-decoration:none">Verify email</a></p>
           <p style="color:#666;font-size:12px">If you did not create an account, ignore this email.</p>
         </div>`,
       }).catch((e) => console.error("[mail] verification email failed:", e));

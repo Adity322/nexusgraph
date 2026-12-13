@@ -34,7 +34,7 @@ export default function ConfirmDialog({
       <div
         role="alertdialog"
         aria-modal="true"
-        className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#0d0f17] p-5 shadow-2xl"
+        className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#0a100e] p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-3">

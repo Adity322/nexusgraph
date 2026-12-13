@@ -11,9 +11,9 @@ export const metadata: Metadata = {
     "Paste notes or upload a PDF, Word or text file. NexusGraph uses AI to extract concepts, merge duplicates and build a map you can search and explore.",
 };
 
-const grad = { background: "linear-gradient(135deg,#7c5cff,#5b8cff)" };
+const grad = { background: "linear-gradient(135deg,#10b981,#14b8a6)" };
 const gradText = {
-  background: "linear-gradient(90deg,#a78bfa,#38bdf8)",
+  background: "linear-gradient(90deg,#34d399,#22d3ee)",
   WebkitBackgroundClip: "text" as const,
   color: "transparent",
 };
@@ -110,7 +110,7 @@ export default function Landing() {
         </Reveal>
         <Reveal delay={240}>
           <div className="mt-9 flex flex-col items-center justify-center gap-3 sm:flex-row">
-            <Link href="/login" className="group w-full rounded-xl px-6 py-3 text-sm font-semibold text-white shadow-[0_8px_30px_-6px_rgba(124,92,255,.7)] transition hover:-translate-y-0.5 hover:brightness-110 sm:w-auto" style={grad}>
+            <Link href="/login" className="group w-full rounded-xl px-6 py-3 text-sm font-semibold text-white shadow-[0_8px_30px_-6px_rgba(16,185,129,.7)] transition hover:-translate-y-0.5 hover:brightness-110 sm:w-auto" style={grad}>
               Get started free <span className="inline-block transition group-hover:translate-x-0.5">→</span>
             </Link>
             <a href="#how" className="w-full rounded-xl border border-white/10 bg-white/[0.02] px-6 py-3 text-sm font-medium text-slate-300 transition hover:bg-white/5 hover:text-white sm:w-auto">
@@ -122,7 +122,7 @@ export default function Landing() {
 
         <Reveal delay={320} className="mx-auto mt-14 max-w-4xl">
           <div className="relative">
-            <div className="pointer-events-none absolute -inset-x-12 -inset-y-8 -z-10 rounded-[3rem] opacity-70 blur-3xl" style={{ background: "radial-gradient(closest-side, rgba(124,92,255,.28), transparent)" }} />
+            <div className="pointer-events-none absolute -inset-x-12 -inset-y-8 -z-10 rounded-[3rem] opacity-70 blur-3xl" style={{ background: "radial-gradient(closest-side, rgba(16,185,129,.28), transparent)" }} />
             <div className="animate-float">
               <InteractiveMap auto />
             </div>
@@ -148,7 +148,7 @@ export default function Landing() {
       <section className="relative mx-auto max-w-5xl px-6 py-16">
         <div className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-white/10 bg-white/10 lg:grid-cols-4">
           {STATS.map((s, i) => (
-            <Reveal key={s.label} delay={i * 70} className="bg-[#0a0c13] px-6 py-7 text-center">
+            <Reveal key={s.label} delay={i * 70} className="bg-[#090d0c] px-6 py-7 text-center">
               <div className="text-3xl font-semibold tracking-tight" style={gradText}>{s.value}</div>
               <div className="mt-1.5 text-xs leading-snug text-slate-400">{s.label}</div>
             </Reveal>
@@ -164,7 +164,7 @@ export default function Landing() {
           {STEPS.map((s, i) => (
             <Reveal key={s.n} delay={i * 110}>
               <div className="relative h-full rounded-2xl border border-white/10 bg-white/[0.03] p-6 transition hover:border-white/20 hover:bg-white/[0.05]">
-                <div className="grid h-11 w-11 place-items-center rounded-xl text-white shadow-lg" style={{ background: "linear-gradient(135deg,#7c5cff,#38bdf8)" }}>
+                <div className="grid h-11 w-11 place-items-center rounded-xl text-white shadow-lg" style={{ background: "linear-gradient(135deg,#10b981,#22d3ee)" }}>
                   <Icon d={s.icon} />
                 </div>
                 <span className="mt-5 block text-xs font-semibold tracking-widest" style={gradText}>STEP {s.n}</span>
@@ -254,11 +254,11 @@ export default function Landing() {
       {/* final cta */}
       <section className="relative mx-auto max-w-4xl px-6 pb-24 pt-10">
         <Reveal>
-          <div className="gborder relative overflow-hidden rounded-3xl p-10 text-center sm:p-16" style={{ background: "linear-gradient(135deg, rgba(124,92,255,.18), rgba(56,189,248,.08))" }}>
+          <div className="gborder relative overflow-hidden rounded-3xl p-10 text-center sm:p-16" style={{ background: "linear-gradient(135deg, rgba(16,185,129,.18), rgba(34,211,238,.08))" }}>
             <div className="animate-aurora pointer-events-none absolute -top-20 left-1/2 h-56 w-56 -translate-x-1/2 rounded-full bg-violet-500/30 blur-[90px]" aria-hidden="true" />
             <h2 className="relative text-3xl font-semibold tracking-tight text-white sm:text-4xl">Ready to see your notes differently?</h2>
             <p className="relative mx-auto mt-3 max-w-lg text-slate-400">Create your first canvas in under a minute.</p>
-            <Link href="/login" className="relative mt-8 inline-block rounded-xl px-7 py-3 text-sm font-semibold text-white shadow-[0_8px_30px_-6px_rgba(124,92,255,.7)] transition hover:-translate-y-0.5 hover:brightness-110" style={grad}>
+            <Link href="/login" className="relative mt-8 inline-block rounded-xl px-7 py-3 text-sm font-semibold text-white shadow-[0_8px_30px_-6px_rgba(16,185,129,.7)] transition hover:-translate-y-0.5 hover:brightness-110" style={grad}>
               Get started free →
             </Link>
           </div>

@@ -9,8 +9,8 @@ export default function Logo({ href = "/" }: { href?: string }) {
       <svg width="36" height="36" viewBox="0 0 64 64" aria-hidden="true">
         <defs>
           <linearGradient id={gid} x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stopColor="#7c5cff" />
-            <stop offset="1" stopColor="#38bdf8" />
+            <stop offset="0" stopColor="#10b981" />
+            <stop offset="1" stopColor="#22d3ee" />
           </linearGradient>
         </defs>
         <rect width="64" height="64" rx="16" fill={`url(#${gid})`} />

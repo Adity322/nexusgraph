@@ -1,6 +1,6 @@
 const MAP: Record<string, { label: string; color: string; pulse?: boolean }> = {
   PENDING: { label: "Queued", color: "#fbbf24", pulse: true },
-  PROCESSING: { label: "Extracting", color: "#38bdf8", pulse: true },
+  PROCESSING: { label: "Extracting", color: "#22d3ee", pulse: true },
   DONE: { label: "Completed", color: "#34d399" },
   FAILED: { label: "Failed", color: "#fb7185" },
 };

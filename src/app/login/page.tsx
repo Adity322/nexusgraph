@@ -7,7 +7,7 @@ import { authClient } from "@/lib/auth-client";
 import Logo from "@/components/Logo";
 import AuthGraph from "@/components/AuthGraph";
 
-const grad = { background: "linear-gradient(135deg,#7c5cff,#5b8cff)" };
+const grad = { background: "linear-gradient(135deg,#10b981,#14b8a6)" };
 
 const HIGHLIGHTS = [
   { text: "Upload PDF, DOCX, TXT or Markdown", d: "M12 16V4M7 9l5-5 5 5M5 20h14" },
@@ -19,7 +19,7 @@ const STRENGTH = [
   { label: "Too short", color: "#fb7185" },
   { label: "Weak", color: "#fb923c" },
   { label: "Fair", color: "#fbbf24" },
-  { label: "Good", color: "#38bdf8" },
+  { label: "Good", color: "#22d3ee" },
   { label: "Strong", color: "#34d399" },
 ];
 
@@ -132,44 +132,22 @@ function AuthForm() {
   const iconBox = "pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 transition group-focus-within:text-violet-300";
 
   return (
-    <main className="relative grid min-h-screen overflow-hidden lg:grid-cols-[1.1fr_1fr]">
+    <main className="relative grid min-h-screen overflow-hidden lg:grid-cols-[1fr_1.1fr]">
       {/* mobile backdrop */}
       <AuthGraph className="pointer-events-none absolute inset-0 h-full w-full opacity-30 lg:hidden" />
 
-      {/* brand panel */}
-      <aside className="relative hidden flex-col justify-between overflow-hidden border-r border-white/5 p-12 lg:flex">
-        <AuthGraph className="absolute inset-0 h-full w-full" />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-[#07080d] via-[#07080d]/80 to-transparent" />
-        <div className="relative z-10">
-          <Logo />
-        </div>
-        <div className="relative z-10 max-w-md">
-          <h2 className="text-4xl font-semibold leading-[1.1] tracking-tight text-white">
-            Your notes, <span style={{ background: "linear-gradient(90deg,#a78bfa,#38bdf8)", WebkitBackgroundClip: "text", color: "transparent" }}>mapped</span>.
-          </h2>
-          <p className="mt-4 text-base leading-relaxed text-slate-400">
-            Turn messy notes into a living knowledge graph you can explore, search and make sense of.
-          </p>
-          <ul className="mt-8 space-y-3.5">
-            {HIGHLIGHTS.map((h) => (
-              <li key={h.text} className="flex items-center gap-3 text-sm text-slate-300">
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[0.05] text-violet-300">
-                  <Ico d={h.d} size={16} />
-                </span>
-                {h.text}
-              </li>
-            ))}
-          </ul>
-        </div>
-      </aside>
-
       {/* form side */}
       <section className="relative z-10 flex flex-col px-4 py-6 sm:px-8">
+        <div
+          className="pointer-events-none absolute inset-0 -z-10"
+          style={{ background: "radial-gradient(ellipse 60% 45% at 50% 55%, rgba(16,185,129,.14), transparent 70%)" }}
+          aria-hidden="true"
+        />
         <div className="flex items-center justify-between">
           <div className="lg:hidden">
             <Logo />
           </div>
-          <Link href="/" className="ml-auto flex items-center gap-1.5 text-sm text-slate-400 transition hover:text-white">
+          <Link href="/" className="ml-auto inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3.5 py-1.5 text-sm text-slate-300 transition hover:border-white/20 hover:bg-white/[0.08] hover:text-white lg:ml-0">
             <span aria-hidden="true">←</span> Back to home
           </Link>
         </div>
@@ -178,18 +156,18 @@ function AuthForm() {
           <div
             ref={cardRef}
             onMouseMove={onMove}
-            className="gborder group/card relative w-full max-w-md overflow-hidden rounded-3xl bg-[#0b0d15]/85 p-7 shadow-2xl backdrop-blur-xl sm:p-8"
+            className="gborder group/card relative w-full max-w-md overflow-hidden rounded-3xl bg-[#090e0d]/85 p-7 shadow-2xl backdrop-blur-xl sm:p-8"
           >
             {/* cursor spotlight */}
             <div
               className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 group-hover/card:opacity-100"
-              style={{ background: "radial-gradient(320px circle at var(--mx,50%) var(--my,0%), rgba(124,92,255,.14), transparent 70%)" }}
+              style={{ background: "radial-gradient(320px circle at var(--mx,50%) var(--my,0%), rgba(16,185,129,.14), transparent 70%)" }}
               aria-hidden="true"
             />
 
             {sent ? (
               <div className="animate-fade-up relative text-center">
-                <div className="mx-auto grid h-16 w-16 place-items-center rounded-2xl text-white shadow-lg" style={{ background: "linear-gradient(135deg,#7c5cff,#38bdf8)" }}>
+                <div className="mx-auto grid h-16 w-16 place-items-center rounded-2xl text-white shadow-lg" style={{ background: "linear-gradient(135deg,#10b981,#22d3ee)" }}>
                   <Ico d={I_MAIL} size={28} />
                 </div>
                 <h1 className="mt-6 text-2xl font-semibold tracking-tight text-white">Check your inbox</h1>
@@ -319,7 +297,7 @@ function AuthForm() {
                 <button
                   type="submit"
                   disabled={busy}
-                  className="btn-shine group mt-6 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold text-white shadow-[0_8px_30px_-8px_rgba(124,92,255,.8)] transition hover:-translate-y-0.5 hover:brightness-110 disabled:translate-y-0 disabled:opacity-70"
+                  className="btn-shine group mt-6 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold text-white shadow-[0_8px_30px_-8px_rgba(16,185,129,.8)] transition hover:-translate-y-0.5 hover:brightness-110 disabled:translate-y-0 disabled:opacity-70"
                   style={grad}
                 >
                   {busy ? (
@@ -349,6 +327,44 @@ function AuthForm() {
           </div>
         </div>
       </section>
+      {/* brand panel */}
+      <aside className="relative hidden flex-col overflow-hidden border-l border-white/5 p-12 lg:flex">
+        {/* ambient light */}
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              "radial-gradient(ellipse 70% 55% at 55% 32%, rgba(16,185,129,.12), transparent 70%)",
+          }}
+          aria-hidden="true"
+        />
+        <div className="relative z-10">
+          <Logo />
+        </div>
+        {/* graph sits in its own area between logo and headline, so it is never cropped */}
+        <div className="relative z-0 min-h-0 flex-1">
+          <AuthGraph fit className="absolute inset-0 h-full w-full" />
+        </div>
+        <div className="relative z-10 max-w-md">
+          <h2 className="text-4xl font-semibold leading-[1.1] tracking-tight text-white">
+            Your notes, <span style={{ background: "linear-gradient(90deg,#34d399,#22d3ee)", WebkitBackgroundClip: "text", color: "transparent" }}>mapped</span>.
+          </h2>
+          <p className="mt-4 text-base leading-relaxed text-slate-400">
+            Turn messy notes into a living knowledge graph you can explore, search and make sense of.
+          </p>
+          <ul className="mt-8 space-y-3.5">
+            {HIGHLIGHTS.map((h) => (
+              <li key={h.text} className="flex items-center gap-3 text-sm text-slate-300">
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[0.05] text-violet-300">
+                  <Ico d={h.d} size={16} />
+                </span>
+                {h.text}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </aside>
+
     </main>
   );
 }

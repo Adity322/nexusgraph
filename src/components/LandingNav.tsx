@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { authClient } from "@/lib/auth-client";
 import Logo from "@/components/Logo";
 
-const grad = { background: "linear-gradient(135deg,#7c5cff,#5b8cff)" };
+const grad = { background: "linear-gradient(135deg,#10b981,#14b8a6)" };
 const LINKS = [
   { href: "#how", label: "How it works" },
   { href: "#features", label: "Features" },
@@ -28,7 +28,7 @@ export default function LandingNav() {
   return (
     <header
       className={`sticky top-0 z-40 border-b backdrop-blur-xl transition-colors duration-300 ${
-        scrolled || menu ? "border-white/10 bg-[#07080d]/85" : "border-transparent bg-transparent"
+        scrolled || menu ? "border-white/10 bg-[#06090a]/85" : "border-transparent bg-transparent"
       }`}
     >
       <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">

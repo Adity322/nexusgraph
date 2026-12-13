@@ -1,16 +1,29 @@
 @import "tailwindcss";
+
+/* brand palette: the old violet/sky utilities now resolve to emerald/cyan, so every
+   existing violet-* and sky-* class follows the theme from this one place */
+@theme {
+  --color-violet-100: #d1fae5;
+  --color-violet-200: #a7f3d0;
+  --color-violet-300: #6ee7b7;
+  --color-violet-400: #34d399;
+  --color-violet-500: #10b981;
+  --color-violet-600: #059669;
+  --color-sky-300: #67e8f9;
+  --color-sky-500: #06b6d4;
+}
 :root { color-scheme: dark; }
 
-html, body { background: #07080d; color: #e6e8f2; }
+html, body { background: #06090a; color: #e6f0ee; }
 
 body {
   background-image:
-    radial-gradient(900px 500px at 15% -10%, rgba(124, 92, 255, 0.18), transparent 60%),
-    radial-gradient(800px 500px at 100% 0%, rgba(56, 189, 248, 0.10), transparent 55%);
+    radial-gradient(900px 500px at 15% -10%, rgba(16,185,129, 0.18), transparent 60%),
+    radial-gradient(800px 500px at 100% 0%, rgba(34,211,238, 0.10), transparent 55%);
   background-attachment: fixed;
 }
 
-::selection { background: rgba(124, 92, 255, 0.4); }
+::selection { background: rgba(16,185,129, 0.4); }
 
 .react-flow__attribution { background: transparent !important; opacity: 0.4; }
 .react-flow__controls {
@@ -65,7 +78,7 @@ html { scroll-behavior: smooth; }
   inset: 0;
   border-radius: inherit;
   padding: 1px;
-  background: linear-gradient(135deg, rgba(167, 139, 250, 0.65), rgba(56, 189, 248, 0.2) 45%, rgba(255, 255, 255, 0.06));
+  background: linear-gradient(135deg, rgba(52,211,153, 0.65), rgba(34,211,238, 0.2) 45%, rgba(255, 255, 255, 0.06));
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);

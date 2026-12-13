@@ -18,8 +18,13 @@ export type Placed = Omit<CNode, "x" | "y"> & {
 
 export const NODE_W = 220;
 export const NODE_H = 64;
-const GAP_X = 120;
-const GAP_Y = 26;
+
+// Top-down layout: each level is a horizontal row, so the map grows sideways
+// instead of into one tall column.
+const SLOT = NODE_W + 36; // horizontal space reserved per node
+const ROW = NODE_H + 70; // vertical distance between levels
+const GRID_COLS = 4; // a parent with many leaf children wraps them into rows of this size
+const CENTER_ID = "__center__";
 
 export function layoutMindMap(title: string, nodes: CNode[]): Placed[] {
   const ids = new Set(nodes.map((n) => n.id));
@@ -33,40 +38,79 @@ export function layoutMindMap(title: string, nodes: CNode[]): Placed[] {
       roots.push(n);
     }
   }
+  if (roots.length === 0) return [];
+
+  // a single root is the center; several roots hang off a synthetic center
+  const synthetic = roots.length > 1;
+  const top: CNode = synthetic
+    ? { id: CENTER_ID, label: title, parentId: null, mentions: 1 }
+    : roots[0];
+  if (synthetic) kids.set(CENTER_ID, roots);
+
+  const childrenOf = (n: CNode) => kids.get(n.id) ?? [];
+  const isLeafGroup = (n: CNode) => {
+    const c = childrenOf(n);
+    return c.length > GRID_COLS && c.every((k) => childrenOf(k).length === 0);
+  };
+
+  // width each subtree needs
+  const widths = new Map<string, number>();
+  const widthOf = (n: CNode): number => {
+    const c = childrenOf(n);
+    let w: number;
+    if (c.length === 0) w = SLOT;
+    else if (isLeafGroup(n)) w = GRID_COLS * SLOT;
+    else w = Math.max(SLOT, c.reduce((s, k) => s + widthOf(k), 0));
+    widths.set(n.id, w);
+    return w;
+  };
+  widthOf(top);
 
   const out: Placed[] = [];
-  let cursor = 0;
-
-  const place = (n: CNode, depth: number): number => {
-    const children = kids.get(n.id) ?? [];
-    let autoY: number;
-    if (children.length === 0) {
-      autoY = cursor;
-      cursor += NODE_H + GAP_Y;
-    } else {
-      const ys = children.map((c) => place(c, depth + 1));
-      autoY = (ys[0] + ys[ys.length - 1]) / 2;
-    }
-    const autoX = depth * (NODE_W + GAP_X);
+  const push = (n: CNode, depth: number, cx: number, y: number) => {
     const saved = n.x != null && n.y != null;
     const { x: _sx, y: _sy, ...rest } = n;
     void _sx;
     void _sy;
-    out.push({ ...rest, depth, x: saved ? (n.x as number) : autoX, y: saved ? (n.y as number) : autoY });
-    return autoY;
+    out.push({
+      ...rest,
+      depth,
+      x: saved ? (n.x as number) : cx - NODE_W / 2,
+      y: saved ? (n.y as number) : y,
+    });
   };
 
-  if (roots.length === 1) {
-    place(roots[0], 0);
-    out.find((o) => o.id === roots[0].id)!.isCenter = true;
-  } else if (roots.length > 1) {
-    const ys = roots.map((r) => place(r, 1));
-    const rootIds = new Set(roots.map((r) => r.id));
-    for (const p of out) if (rootIds.has(p.id)) p.parentId = "__center__";
-    out.push({
-      id: "__center__", label: title, parentId: null, mentions: 1,
-      depth: 0, x: 0, y: (ys[0] + ys[ys.length - 1]) / 2, isCenter: true,
-    });
+  // x0 = left edge of the space given to this subtree, y = this node's row
+  const place = (n: CNode, depth: number, x0: number, y: number) => {
+    const w = widths.get(n.id)!;
+    push(n, depth, x0 + w / 2, y);
+    const c = childrenOf(n);
+    if (c.length === 0) return;
+
+    if (isLeafGroup(n)) {
+      c.forEach((k, i) => {
+        const col = i % GRID_COLS;
+        const row = Math.floor(i / GRID_COLS);
+        const inRow = Math.min(GRID_COLS, c.length - row * GRID_COLS);
+        const offset = ((GRID_COLS - inRow) * SLOT) / 2; // centre a short last row
+        push(k, depth + 1, x0 + offset + col * SLOT + SLOT / 2, y + (row + 1) * ROW);
+      });
+      return;
+    }
+
+    const total = c.reduce((s, k) => s + widths.get(k.id)!, 0);
+    let cursor = x0 + (w - total) / 2;
+    for (const k of c) {
+      place(k, depth + 1, cursor, y + ROW);
+      cursor += widths.get(k.id)!;
+    }
+  };
+  place(top, 0, 0, 0);
+
+  const placedTop = out.find((o) => o.id === top.id)!;
+  placedTop.isCenter = true;
+  if (synthetic) {
+    for (const p of out) if (p.parentId === null && p.id !== CENTER_ID) p.parentId = CENTER_ID;
   }
   return out;
 }

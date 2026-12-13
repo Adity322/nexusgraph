@@ -71,7 +71,7 @@ export default function InteractiveMap({ auto = false, initial = 0 }: { auto?: b
   }
 
   return (
-    <div className="gborder rounded-3xl bg-[#0b0d15]/85 shadow-2xl backdrop-blur-xl">
+    <div className="gborder rounded-3xl bg-[#090e0d]/85 shadow-2xl backdrop-blur-xl">
       {/* window chrome */}
       <div className="flex items-center gap-2 border-b border-white/5 px-4 py-3">
         <span className="h-2.5 w-2.5 rounded-full bg-rose-400/70" />
@@ -104,8 +104,8 @@ export default function InteractiveMap({ auto = false, initial = 0 }: { auto?: b
           <svg viewBox="0 0 660 350" className="mx-auto min-w-[560px] w-full" role="img" aria-label="Example concept map about machine learning">
             <defs>
               <linearGradient id="im-root" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0" stopColor="#7c5cff" />
-                <stop offset="1" stopColor="#38bdf8" />
+                <stop offset="0" stopColor="#10b981" />
+                <stop offset="1" stopColor="#22d3ee" />
               </linearGradient>
             </defs>
 
@@ -118,7 +118,7 @@ export default function InteractiveMap({ auto = false, initial = 0 }: { auto?: b
                   key={x.id}
                   d={`M${x1} ${y1} C${mx} ${y1},${mx} ${y2},${x2} ${y2}`}
                   fill="none"
-                  stroke={lit ? "#a78bfa" : "rgba(148,163,184,.3)"}
+                  stroke={lit ? "#34d399" : "rgba(148,163,184,.3)"}
                   strokeWidth={lit ? 2.6 : 1.5}
                   strokeLinecap="round"
                   style={{ opacity: done && !lit ? 0.25 : 1, transition: "all .5s ease" }}
@@ -132,17 +132,17 @@ export default function InteractiveMap({ auto = false, initial = 0 }: { auto?: b
               const dim = done && !inPath;
               return (
                 <g key={x.id} style={{ animation: "pop .5s ease both", animationDelay: `${i * 70}ms`, transformBox: "fill-box", transformOrigin: "center" }}>
-                  <g style={{ opacity: dim ? 0.3 : 1, transition: "opacity .5s ease", filter: isHit ? "drop-shadow(0 0 10px rgba(167,139,250,.65))" : "none" }}>
+                  <g style={{ opacity: dim ? 0.3 : 1, transition: "opacity .5s ease", filter: isHit ? "drop-shadow(0 0 10px rgba(52,211,153,.65))" : "none" }}>
                     <rect
                       x={x.x} y={x.y} width={x.w} height={H} rx={12}
-                      fill={x.root ? "url(#im-root)" : isHit ? "rgba(124,92,255,.38)" : inPath ? "rgba(124,92,255,.14)" : "rgba(255,255,255,.04)"}
-                      stroke={isHit ? "#c4b5fd" : inPath ? "rgba(167,139,250,.6)" : "rgba(255,255,255,.12)"}
+                      fill={x.root ? "url(#im-root)" : isHit ? "rgba(16,185,129,.38)" : inPath ? "rgba(16,185,129,.14)" : "rgba(255,255,255,.04)"}
+                      stroke={isHit ? "#6ee7b7" : inPath ? "rgba(52,211,153,.6)" : "rgba(255,255,255,.12)"}
                       strokeWidth={isHit ? 1.8 : 1}
                       style={{ transition: "all .5s ease" }}
                     />
                     <text
                       x={x.x + x.w / 2} y={x.y + H / 2 + 4.5} textAnchor="middle" fontSize="13" fontWeight={x.root || isHit ? 600 : 500}
-                      fill={x.root || isHit ? "#fff" : inPath ? "#e9e5ff" : "#cbd5e1"}
+                      fill={x.root || isHit ? "#fff" : inPath ? "#d1fae5" : "#cbd5e1"}
                       style={{ fontFamily: "var(--font-geist-sans), system-ui, sans-serif", transition: "fill .5s ease" }}
                     >
                       {x.label}

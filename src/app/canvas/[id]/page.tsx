@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ReactFlow, ReactFlowProvider, Background, BackgroundVariant, Controls, MiniMap, Handle, Position,
   useNodesState, useEdgesState, useReactFlow,
@@ -15,7 +15,7 @@ import Toast from "@/components/Toast";
 import { useToast } from "@/lib/useToast";
 import { layoutMindMap, NODE_W, NODE_H, type CNode } from "@/lib/layout";
 
-const PALETTE = ["#a78bfa", "#38bdf8", "#34d399", "#fbbf24", "#fb7185", "#f472b6"];
+const PALETTE = ["#34d399", "#22d3ee", "#a3e635", "#fbbf24", "#fb7185", "#f472b6"];
 const ICONS = ["💡", "📌", "⭐", "🔥", "⚠️", "✅", "❓", "📚", "🔗", "🎯"];
 const colorFor = (d: number) => PALETTE[d % PALETTE.length];
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -58,7 +58,7 @@ function ConceptNode({ data, selected }: NodeProps<Node<ConceptData>>) {
         background: data.isCenter ? `linear-gradient(135deg, ${c}33, rgba(255,255,255,0.04))` : "rgba(255,255,255,0.04)",
       }}
     >
-      <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
+      <Handle type="target" position={Position.Top} style={{ opacity: 0 }} />
       {data.icon ? (
         <span className="shrink-0 text-base leading-none">{data.icon}</span>
       ) : (
@@ -72,7 +72,7 @@ function ConceptNode({ data, selected }: NodeProps<Node<ConceptData>>) {
           x{data.mentions}
         </span>
       )}
-      <Handle type="source" position={Position.Right} style={{ opacity: 0 }} />
+      <Handle type="source" position={Position.Bottom} style={{ opacity: 0 }} />
     </div>
   );
 }
@@ -89,10 +89,13 @@ function CanvasInner() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [doneMsg, setDoneMsg] = useState("");
+  const [notice, setNotice] = useState("");
   const [perm, setPerm] = useState<NotificationPermission | "unsupported">("default");
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<ConceptData>>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const lastCount = useRef(0);
+  // once the person pans or zooms themselves, never move the camera for them again
+  const userMoved = useRef(false);
   const prevStatus = useRef<string | null>(null);
   const selRef = useRef<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -107,6 +110,21 @@ function CanvasInner() {
   const [search, setSearch] = useState<SearchState>(null);
   const [searching, setSearching] = useState(false);
   const searchSeq = useRef(0);
+
+  // a warning handed over from the new-map form (e.g. the source was trimmed to the character limit)
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem("nexus-notice");
+      if (!raw) return;
+      const n = JSON.parse(raw) as { id?: string; msg?: string };
+      if (n.id === id && n.msg) {
+        setNotice(n.msg);
+        sessionStorage.removeItem("nexus-notice");
+      }
+    } catch {
+      /* ignore a malformed notice */
+    }
+  }, [id]);
 
   useEffect(() => {
     setPerm(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
@@ -154,7 +172,7 @@ function CanvasInner() {
     prevStatus.current = data.status;
     if ((was === "PENDING" || was === "PROCESSING") && data.status === "DONE") {
       setDoneMsg(`Your map is ready: ${data.nodes.length} concepts extracted`);
-      setTimeout(() => fitView({ duration: 600, padding: 0.25 }), 150);
+      if (!userMoved.current) setTimeout(() => fitView({ duration: 600, padding: 0.25 }), 150);
       if (document.hidden && typeof Notification !== "undefined" && Notification.permission === "granted") {
         new Notification("NexusGraph: map ready", {
           body: `${data.title} - ${data.nodes.length} concepts extracted`,
@@ -245,8 +263,11 @@ function CanvasInner() {
     );
     if (placed.length !== lastCount.current) {
       lastCount.current = placed.length;
-      const t = setTimeout(() => fitView({ duration: 500, padding: 0.25 }), 80);
-      return () => clearTimeout(t);
+      // only auto-fit while the person has not taken control of the camera
+      if (!userMoved.current) {
+        const t = setTimeout(() => fitView({ duration: 500, padding: 0.25 }), 80);
+        return () => clearTimeout(t);
+      }
     }
   }, [placed, search, setNodes, setEdges, fitView]);
 
@@ -360,6 +381,7 @@ function CanvasInner() {
     const r = await fetch(`/api/canvases/${id}/layout`, { method: "DELETE" });
     if (!r.ok) return flash("Could not reset the layout");
     setData((d) => d && { ...d, nodes: d.nodes.map((n) => ({ ...n, x: null, y: null })) });
+    userMoved.current = false;
     setTimeout(() => fitView({ duration: 500, padding: 0.25 }), 150);
   }
 
@@ -378,8 +400,8 @@ function CanvasInner() {
   const canSearch = !!data && data.nodes.length > 0;
 
   return (
-    <div className="fixed inset-0 bg-[#07080d]">
-      <header className="absolute inset-x-0 top-0 z-20 flex h-16 items-center gap-4 border-b border-white/10 bg-[#07080d]/70 px-5 backdrop-blur-xl">
+    <div className="fixed inset-0 bg-[#06090a]">
+      <header className="absolute inset-x-0 top-0 z-20 flex h-16 items-center gap-4 border-b border-white/10 bg-[#06090a]/70 px-5 backdrop-blur-xl">
         <Link href="/dashboard" className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-300 hover:bg-white/5">
           Back
         </Link>
@@ -419,7 +441,7 @@ function CanvasInner() {
             )}
 
             {query.trim().length >= 2 && (searching || search) && (
-              <div className="absolute left-0 right-0 top-full z-40 mt-2 overflow-hidden rounded-xl border border-white/10 bg-[#0d0f17]/95 shadow-2xl backdrop-blur-xl">
+              <div className="absolute left-0 right-0 top-full z-40 mt-2 overflow-hidden rounded-xl border border-white/10 bg-[#0a100e]/95 shadow-2xl backdrop-blur-xl">
                 {searching && !search ? (
                   <p className="px-3.5 py-3 text-sm text-slate-400">Searching...</p>
                 ) : search && search.matches.length === 0 ? (
@@ -471,7 +493,6 @@ function CanvasInner() {
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           nodeTypes={nodeTypes}
-          colorMode="dark"
           minZoom={0.15}
           maxZoom={1.6}
           fitView
@@ -489,9 +510,12 @@ function CanvasInner() {
               nameRef.current?.select();
             }, 60);
           }}
+          onMoveStart={(e) => {
+            if (e) userMoved.current = true;
+          }}
           onNodeDragStop={(_, n) => savePosition(n.id, n.position)}
           onPaneClick={() => select(null)}
-          className="!bg-transparent"
+          className="dark !bg-transparent"
         >
           <Background variant={BackgroundVariant.Dots} gap={24} size={1.3} color="rgba(255,255,255,0.09)" />
           <Controls showInteractive={false} position="bottom-left" />
@@ -503,7 +527,7 @@ function CanvasInner() {
               const d = n.data as ConceptData;
               return d.color ?? colorFor(d.depth);
             }}
-            maskColor="rgba(7,8,13,0.75)"
+            maskColor="rgba(6,9,10,0.75)"
             style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12 }}
           />
         </ReactFlow>
@@ -512,7 +536,7 @@ function CanvasInner() {
       {working && nodes.length === 0 && (
         <div className="pointer-events-none absolute inset-0 top-16 z-10 grid place-items-center">
           <div className="text-center">
-            <div className="mx-auto h-10 w-10 animate-pulse rounded-full" style={{ background: "linear-gradient(135deg,#7c5cff,#38bdf8)" }} />
+            <div className="mx-auto h-10 w-10 animate-pulse rounded-full" style={{ background: "linear-gradient(135deg,#10b981,#22d3ee)" }} />
             <p className="mt-4 text-sm text-slate-300">Extracting concepts...</p>
             <p className="mt-1 text-xs text-slate-500">Nodes will appear here as they are found.</p>
           </div>
@@ -535,6 +559,16 @@ function CanvasInner() {
         </div>
       )}
 
+      {notice && (
+        <div role="alert" className="absolute left-1/2 top-36 z-30 flex max-w-[92vw] -translate-x-1/2 items-start gap-3 rounded-2xl border border-amber-400/40 bg-amber-500/15 px-4 py-3 text-sm text-amber-100 shadow-2xl backdrop-blur-xl">
+          <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-amber-400" />
+          <span>{notice}</span>
+          <button onClick={() => setNotice("")} className="ml-2 shrink-0 text-xs opacity-70 hover:opacity-100">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {data?.status === "DONE" && data.nodes.length === 0 && (
         <div className="pointer-events-none absolute inset-0 top-16 z-10 grid place-items-center text-center">
           <div>
@@ -545,7 +579,7 @@ function CanvasInner() {
       )}
 
       {selected && (
-        <aside className="absolute right-4 top-20 z-20 max-h-[calc(100vh-7rem)] w-72 overflow-y-auto rounded-2xl border border-white/10 bg-[#0d0f17]/85 p-4 shadow-2xl backdrop-blur-xl">
+        <aside className="absolute right-4 top-20 z-20 max-h-[calc(100vh-7rem)] w-72 overflow-y-auto rounded-2xl border border-white/10 bg-[#0a100e]/85 p-4 shadow-2xl backdrop-blur-xl">
           <div className="flex items-center justify-between">
             <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Concept</p>
             <button onClick={() => select(null)} className="px-1 text-slate-400 hover:text-white">x</button>
@@ -569,7 +603,7 @@ function CanvasInner() {
               onClick={commitLabel}
               disabled={!draft.trim() || draft.trim() === selected.label}
               className="rounded-lg px-3 py-2 text-sm font-semibold text-white disabled:opacity-40"
-              style={{ background: "linear-gradient(135deg,#7c5cff,#5b8cff)" }}
+              style={{ background: "linear-gradient(135deg,#10b981,#14b8a6)" }}
             >
               Save
             </button>
@@ -665,8 +699,11 @@ function CanvasInner() {
 
 export default function CanvasPage() {
   return (
-    <ReactFlowProvider>
-      <CanvasInner />
-    </ReactFlowProvider>
+    // useParams() is only known at request time, so Next needs a Suspense boundary above it
+    <Suspense fallback={<div className="grid min-h-screen place-items-center text-sm text-slate-400">Loading canvas...</div>}>
+      <ReactFlowProvider>
+        <CanvasInner />
+      </ReactFlowProvider>
+    </Suspense>
   );
 }

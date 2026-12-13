@@ -4,9 +4,8 @@ import { extractText, getDocumentProxy } from "unpdf";
 import { prisma } from "@/lib/db";
 import { ingestQueue } from "@/lib/queue";
 import { getUserId } from "@/lib/session";
+import { MAX_CHARS, MAX_FILE_BYTES } from "@/lib/limits";
 
-const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
-const MAX_CHARS = 40_000;           // keeps free-tier extraction manageable
 
 export async function POST(req: Request) {
   const userId = await getUserId();
@@ -16,7 +15,7 @@ if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 }
   const title = String(form?.get("title") ?? "").trim();
 
   if (!(file instanceof File)) return NextResponse.json({ error: "No file uploaded" }, { status: 400 });
-  if (file.size > MAX_BYTES) return NextResponse.json({ error: "File is larger than 10 MB" }, { status: 413 });
+  if (file.size > MAX_FILE_BYTES) return NextResponse.json({ error: "File is larger than 10 MB" }, { status: 413 });
 
   const name = file.name.toLowerCase();
   const buf = Buffer.from(await file.arrayBuffer());
@@ -49,12 +48,13 @@ if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 }
       { status: 422 }
     );
   }
-  const truncated = text.length > MAX_CHARS;
+  const totalChars = text.length;
+  const truncated = totalChars > MAX_CHARS;
   if (truncated) text = text.slice(0, MAX_CHARS);
 
   const source = await prisma.source.create({
     data: { title: title || file.name.replace(/\.[^.]+$/, ""), rawText: text, type, userId },
   });
   await ingestQueue.add("process", { sourceId: source.id });
-  return NextResponse.json({ id: source.id, status: source.status, truncated }, { status: 202 });
+  return NextResponse.json({ id: source.id, status: source.status, truncated, totalChars, usedChars: text.length }, { status: 202 });
 }
