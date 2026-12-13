@@ -3,11 +3,14 @@ import mammoth from "mammoth";
 import { extractText, getDocumentProxy } from "unpdf";
 import { prisma } from "@/lib/db";
 import { ingestQueue } from "@/lib/queue";
+import { getUserId } from "@/lib/session";
 
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_CHARS = 40_000;           // keeps free-tier extraction manageable
 
 export async function POST(req: Request) {
+  const userId = await getUserId();
+if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const form = await req.formData().catch(() => null);
   const file = form?.get("file");
   const title = String(form?.get("title") ?? "").trim();
@@ -50,7 +53,7 @@ export async function POST(req: Request) {
   if (truncated) text = text.slice(0, MAX_CHARS);
 
   const source = await prisma.source.create({
-    data: { title: title || file.name.replace(/\.[^.]+$/, ""), rawText: text, type },
+    data: { title: title || file.name.replace(/\.[^.]+$/, ""), rawText: text, type, userId },
   });
   await ingestQueue.add("process", { sourceId: source.id });
   return NextResponse.json({ id: source.id, status: source.status, truncated }, { status: 202 });

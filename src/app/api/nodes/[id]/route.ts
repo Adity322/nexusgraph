@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { embed } from "@/lib/llm";
+import { getUserId } from "@/lib/session";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -13,13 +14,23 @@ const Patch = z.object({
   y: z.number().finite().optional(),
 });
 
+async function findOwned(id: string, userId: string) {
+  return prisma.node.findFirst({
+    where: { id, source: { userId } },
+    select: { label: true, sourceId: true },
+  });
+}
+
 export async function PATCH(req: Request, { params }: Ctx) {
+  const userId = await getUserId();
+  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await params;
+
   const parsed = Patch.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Invalid input" }, { status: 400 });
   const { label, color, icon, x, y } = parsed.data;
 
-  const node = await prisma.node.findUnique({ where: { id }, select: { label: true, sourceId: true } });
+  const node = await findOwned(id, userId);
   if (!node) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   await prisma.node.update({ where: { id }, data: { label, color, icon, x, y } });
@@ -28,7 +39,6 @@ export async function PATCH(req: Request, { params }: Ctx) {
     await prisma.graphEvent.create({
       data: { type: "NODE_RENAMED", payload: { nodeId: id, from: node.label, to: label, sourceId: node.sourceId } },
     });
-    // keep the vector in sync with the new meaning (used later by semantic search)
     try {
       const vec = await embed(label);
       const lit = `[${vec.join(",")}]`;
@@ -46,11 +56,13 @@ export async function PATCH(req: Request, { params }: Ctx) {
 }
 
 export async function DELETE(_: Request, { params }: Ctx) {
+  const userId = await getUserId();
+  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await params;
-  const node = await prisma.node.findUnique({ where: { id }, select: { label: true, sourceId: true } });
+
+  const node = await findOwned(id, userId);
   if (!node) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  // delete the node and everything below it (the FK would otherwise orphan the children)
   const all = await prisma.node.findMany({ where: { sourceId: node.sourceId }, select: { id: true, parentId: true } });
   const kids = new Map<string, string[]>();
   for (const n of all) if (n.parentId) kids.set(n.parentId, [...(kids.get(n.parentId) ?? []), n.id]);

@@ -7,6 +7,7 @@ import StatusPill from "@/components/StatusPill";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import Toast from "@/components/Toast";
 import { useToast } from "@/lib/useToast";
+import { authClient } from "@/lib/auth-client";
 
 type Canvas = { id: string; title: string; status: string; createdAt: string; nodeCount: number };
 
@@ -42,15 +43,26 @@ export default function Home() {
   const { toast, show, hide } = useToast();
   const [pendingDelete, setPendingDelete] = useState<Canvas | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const { data: session, isPending } = authClient.useSession();
+
+useEffect(() => {
+  if (!isPending && !session) router.replace("/login");
+}, [isPending, session, router]);
+
+async function signOut() {
+  await authClient.signOut();
+  router.replace("/login");
+}
   const load = useCallback(async () => {
     try {
       const r = await fetch("/api/canvases", { cache: "no-store" });
+      if (r.status === 401) { router.replace("/login"); return; }
       const j = await r.json();
       setCanvases(j.canvases);
     } catch {
       setCanvases((c) => c ?? []);
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     load();
@@ -153,6 +165,7 @@ useEffect(() => {
     setPendingDelete(null);
   }
 }
+if (isPending || !session) return null;
   return (
     <main className="mx-auto max-w-6xl px-6 pb-24">
       <header className="flex items-center justify-between py-6">
@@ -170,16 +183,27 @@ useEffect(() => {
           </div>
           <span className="text-lg font-semibold tracking-tight text-white">NexusGraph</span>
         </div>
-        <button
-          onClick={() => {
-            setError("");
-            setOpen(true);
-          }}
-          className="rounded-xl px-4 py-2 text-sm font-semibold text-white shadow-lg transition hover:brightness-110"
-          style={{ background: "linear-gradient(135deg,#7c5cff,#5b8cff)" }}
-        >
-          + New canvas
-        </button>
+        <div className="flex items-center gap-3">
+          <span className="hidden text-sm text-slate-400 sm:inline">
+            {session.user.email}
+          </span>
+          <button
+            onClick={signOut}
+            className="rounded-xl border border-white/10 px-4 py-2 text-sm font-medium text-slate-300 transition hover:bg-white/5 hover:text-white"
+          >
+            Sign out
+          </button>
+          <button
+            onClick={() => {
+              setError("");
+              setOpen(true);
+            }}
+            className="rounded-xl px-4 py-2 text-sm font-semibold text-white shadow-lg transition hover:brightness-110"
+            style={{ background: "linear-gradient(135deg,#7c5cff,#5b8cff)" }}
+          >
+            + New canvas
+          </button>
+        </div>
       </header>
 
       <section className="pb-10 pt-14">

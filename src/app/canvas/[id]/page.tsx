@@ -23,9 +23,12 @@ const JSON_HEADERS = { "Content-Type": "application/json" };
 type ConceptData = {
   label: string; depth: number; mentions: number; isCenter: boolean;
   color?: string | null; icon?: string | null;
+  dim?: boolean; match?: boolean;
 };
 type Api = { id: string; title: string; status: string; createdAt: string; nodes: CNode[] };
 type Pending = { kind: "node" | "canvas"; title: string; message: string };
+type Hit = { id: string; label: string; sim: number };
+type SearchState = { q: string; matches: Hit[]; pathIds: string[] } | null;
 
 function subtreeIds(nodes: CNode[], rootId: string): string[] {
   const kids = new Map<string, string[]>();
@@ -42,14 +45,16 @@ function subtreeIds(nodes: CNode[], rootId: string): string[] {
 
 function ConceptNode({ data, selected }: NodeProps<Node<ConceptData>>) {
   const c = data.color ?? colorFor(data.depth);
+  const hot = selected || !!data.match;
   return (
     <div
-      className="flex items-center gap-3 rounded-2xl border px-4 py-3 backdrop-blur-xl transition-shadow"
+      className="flex items-center gap-3 rounded-2xl border px-4 py-3 backdrop-blur-xl transition-all duration-300"
       style={{
         width: NODE_W,
         minHeight: NODE_H,
-        borderColor: selected ? c : "rgba(255,255,255,0.10)",
-        boxShadow: selected ? `0 0 0 1px ${c}, 0 10px 40px -10px ${c}88` : "0 10px 30px -12px rgba(0,0,0,.6)",
+        opacity: data.dim ? 0.2 : 1,
+        borderColor: hot ? c : "rgba(255,255,255,0.10)",
+        boxShadow: hot ? `0 0 0 1px ${c}, 0 10px 40px -10px ${c}88` : "0 10px 30px -12px rgba(0,0,0,.6)",
         background: data.isCenter ? `linear-gradient(135deg, ${c}33, rgba(255,255,255,0.04))` : "rgba(255,255,255,0.04)",
       }}
     >
@@ -97,6 +102,12 @@ function CanvasInner() {
   const [pending, setPending] = useState<Pending | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // semantic search
+  const [query, setQuery] = useState("");
+  const [search, setSearch] = useState<SearchState>(null);
+  const [searching, setSearching] = useState(false);
+  const searchSeq = useRef(0);
+
   useEffect(() => {
     setPerm(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
   }, []);
@@ -114,6 +125,10 @@ function CanvasInner() {
       try {
         const r = await fetch(`/api/canvases/${id}`, { cache: "no-store" });
         if (r.status === 404) return setMissing(true);
+        if (r.status === 401) {
+          router.replace("/login");
+          return;
+        }
         if (!r.ok) throw new Error("bad response");
         const j = (await r.json()) as Api;
         if (stop) return;
@@ -128,7 +143,7 @@ function CanvasInner() {
       stop = true;
       clearTimeout(timer);
     };
-  }, [id]);
+  }, [id, router]);
 
   const placed = useMemo(() => (data ? layoutMindMap(data.title, data.nodes) : []), [data]);
 
@@ -155,7 +170,47 @@ function CanvasInner() {
     document.title = `${label} | ${data.title}`;
   }, [data]);
 
+  // run the semantic search shortly after the user stops typing
+  const runSearch = useCallback(
+    async (raw: string) => {
+      const q = raw.trim();
+      if (q.length < 2) {
+        searchSeq.current++;
+        setSearch(null);
+        setSearching(false);
+        return;
+      }
+      const seq = ++searchSeq.current;
+      setSearching(true);
+      try {
+        const r = await fetch(`/api/canvases/${id}/search?q=${encodeURIComponent(q)}`, { cache: "no-store" });
+        if (!r.ok) throw new Error("search failed");
+        const j = (await r.json()) as { matches: Hit[]; pathIds: string[] };
+        if (seq !== searchSeq.current) return;
+        setSearch({ q, matches: j.matches, pathIds: j.pathIds });
+      } catch {
+        if (seq === searchSeq.current) show("Search failed. Please try again.", "error");
+      } finally {
+        if (seq === searchSeq.current) setSearching(false);
+      }
+    },
+    [id, show]
+  );
+
   useEffect(() => {
+    const t = setTimeout(() => runSearch(query), 450);
+    return () => clearTimeout(t);
+  }, [query, runSearch]);
+
+  // build the nodes and edges (layout + search highlighting)
+  useEffect(() => {
+    const hasSearch = !!search && search.matches.length > 0;
+    const pathSet = new Set(search?.pathIds ?? []);
+    const matchSet = new Set(search?.matches.map((m) => m.id) ?? []);
+    const inPath = (nid: string) =>
+      pathSet.has(nid) ||
+      (nid === "__center__" && placed.some((p) => p.parentId === "__center__" && pathSet.has(p.id)));
+
     setNodes(
       placed.map((p) => ({
         id: p.id,
@@ -165,26 +220,35 @@ function CanvasInner() {
         data: {
           label: p.label, depth: p.depth, mentions: p.mentions, isCenter: !!p.isCenter,
           color: p.color, icon: p.icon,
+          dim: hasSearch && !inPath(p.id),
+          match: matchSet.has(p.id),
         },
       }))
     );
     setEdges(
       placed
         .filter((p) => p.parentId)
-        .map((p) => ({
-          id: `e-${p.id}`,
-          source: p.parentId!,
-          target: p.id,
-          type: "default",
-          style: { stroke: p.color ?? colorFor(p.depth), strokeOpacity: 0.45, strokeWidth: 1.6 },
-        }))
+        .map((p) => {
+          const lit = !hasSearch || (inPath(p.id) && inPath(p.parentId!));
+          return {
+            id: `e-${p.id}`,
+            source: p.parentId!,
+            target: p.id,
+            type: "default",
+            style: {
+              stroke: p.color ?? colorFor(p.depth),
+              strokeOpacity: hasSearch ? (lit ? 0.85 : 0.07) : 0.45,
+              strokeWidth: hasSearch && lit ? 2.2 : 1.6,
+            },
+          };
+        })
     );
     if (placed.length !== lastCount.current) {
       lastCount.current = placed.length;
       const t = setTimeout(() => fitView({ duration: 500, padding: 0.25 }), 80);
       return () => clearTimeout(t);
     }
-  }, [placed, setNodes, setEdges, fitView]);
+  }, [placed, search, setNodes, setEdges, fitView]);
 
   const select = useCallback(
     (nid: string | null) => {
@@ -194,6 +258,18 @@ function CanvasInner() {
     },
     [setNodes]
   );
+
+  function focusNode(nid: string) {
+    select(nid);
+    fitView({ nodes: [{ id: nid }], duration: 500, padding: 1.2, maxZoom: 1.1 });
+  }
+
+  function clearSearch() {
+    searchSeq.current++;
+    setQuery("");
+    setSearch(null);
+    setSearching(false);
+  }
 
   const selected = data?.nodes.find((n) => n.id === selectedId) ?? null;
   const parent = selected?.parentId ? data?.nodes.find((n) => n.id === selected.parentId) : null;
@@ -299,6 +375,7 @@ function CanvasInner() {
   }
 
   const working = data && (data.status === "PENDING" || data.status === "PROCESSING");
+  const canSearch = !!data && data.nodes.length > 0;
 
   return (
     <div className="fixed inset-0 bg-[#07080d]">
@@ -319,6 +396,58 @@ function CanvasInner() {
             Notify me when ready
           </button>
         )}
+
+        {canSearch && (
+          <div className="relative ml-2 hidden w-72 md:block lg:w-96">
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") clearSearch();
+              }}
+              placeholder="Search by meaning, e.g. protecting passwords"
+              className="w-full rounded-xl border border-white/10 bg-white/[0.05] py-2 pl-3.5 pr-9 text-sm text-white outline-none placeholder:text-slate-500 focus:border-violet-400/60"
+            />
+            {query && (
+              <button
+                onClick={clearSearch}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+              >
+                x
+              </button>
+            )}
+
+            {query.trim().length >= 2 && (searching || search) && (
+              <div className="absolute left-0 right-0 top-full z-40 mt-2 overflow-hidden rounded-xl border border-white/10 bg-[#0d0f17]/95 shadow-2xl backdrop-blur-xl">
+                {searching && !search ? (
+                  <p className="px-3.5 py-3 text-sm text-slate-400">Searching...</p>
+                ) : search && search.matches.length === 0 ? (
+                  <p className="px-3.5 py-3 text-sm text-slate-400">No concepts to search yet.</p>
+                ) : (
+                  <ul className="max-h-72 overflow-y-auto py-1">
+                    {search?.matches.map((m, i) => (
+                      <li key={m.id}>
+                        <button
+                          onClick={() => focusNode(m.id)}
+                          className="flex w-full items-center justify-between gap-3 px-3.5 py-2 text-left text-sm text-slate-200 hover:bg-white/5"
+                        >
+                          <span className="truncate">{m.label}</span>
+                          {i === 0 && (
+                            <span className="shrink-0 rounded-full bg-violet-400/15 px-2 py-0.5 text-[10px] font-semibold text-violet-300">
+                              Best match
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="ml-auto flex items-center gap-2">
           <button
             onClick={resetLayout}
