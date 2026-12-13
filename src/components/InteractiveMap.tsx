@@ -71,27 +71,25 @@ export default function InteractiveMap({ auto = false, initial = 0 }: { auto?: b
   }
 
   return (
-    <div className="gborder rounded-3xl bg-[#090e0d]/85 shadow-2xl backdrop-blur-xl">
-      {/* window chrome */}
-      <div className="flex items-center gap-2 border-b border-white/5 px-4 py-3">
-        <span className="h-2.5 w-2.5 rounded-full bg-rose-400/70" />
-        <span className="h-2.5 w-2.5 rounded-full bg-amber-300/70" />
-        <span className="h-2.5 w-2.5 rounded-full bg-emerald-400/70" />
-        <span className="ml-3 truncate text-xs text-slate-500">Machine Learning basics · NexusGraph</span>
+    <div className="rounded-lg border border-white/[0.1] bg-[#0a0f0e]">
+      {/* plain title bar: a file name and a count, no fake window chrome */}
+      <div className="font-code flex items-center justify-between border-b border-white/[0.08] px-4 py-2.5 text-xs text-[#6b7c76]">
+        <span>machine-learning-basics.md</span>
+        <span>{NODES.length} concepts</span>
       </div>
 
       <div className="p-3 sm:p-5">
         {/* search bar */}
-        <div className="flex items-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-left text-sm">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+        <div className="flex items-center gap-2.5 rounded-md border border-white/[0.1] bg-[#07090a] px-3.5 py-2.5 text-left text-sm">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#6b7c76" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
             <path d="M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4" />
           </svg>
-          <span className="min-h-5 flex-1 truncate text-slate-200">
-            {scenario.q.slice(0, n) || <span className="text-slate-500">Search your concepts...</span>}
-            <span className="animate-caret ml-0.5 inline-block h-4 w-px translate-y-0.5 bg-violet-300" />
+          <span className="min-h-5 flex-1 truncate text-[#e6efec]">
+            {scenario.q.slice(0, n) || <span className="text-[#6b7c76]">Search your concepts...</span>}
+            <span className="animate-caret ml-0.5 inline-block h-4 w-px translate-y-0.5 bg-emerald-300" />
           </span>
           <span
-            className={`shrink-0 rounded-full border border-violet-400/30 bg-violet-400/10 px-2.5 py-0.5 text-xs font-medium text-violet-200 transition-opacity duration-300 ${
+            className={`font-code shrink-0 text-xs text-emerald-300 transition-opacity duration-300 ${
               done ? "opacity-100" : "opacity-0"
             }`}
           >
@@ -101,14 +99,7 @@ export default function InteractiveMap({ auto = false, initial = 0 }: { auto?: b
 
         {/* map */}
         <div className="mt-3 overflow-x-auto">
-          <svg viewBox="0 0 660 350" className="mx-auto min-w-[560px] w-full" role="img" aria-label="Example concept map about machine learning">
-            <defs>
-              <linearGradient id="im-root" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0" stopColor="#10b981" />
-                <stop offset="1" stopColor="#22d3ee" />
-              </linearGradient>
-            </defs>
-
+          <svg viewBox="0 0 660 350" className="mx-auto max-h-[400px] min-w-[560px] w-full" role="img" aria-label="Example concept map about machine learning">
             {NODES.filter((x) => x.parent).map((x) => {
               const p = byId[x.parent!];
               const x1 = p.x + p.w, y1 = p.y + H / 2, x2 = x.x, y2 = x.y + H / 2, mx = (x1 + x2) / 2;
@@ -118,10 +109,10 @@ export default function InteractiveMap({ auto = false, initial = 0 }: { auto?: b
                   key={x.id}
                   d={`M${x1} ${y1} C${mx} ${y1},${mx} ${y2},${x2} ${y2}`}
                   fill="none"
-                  stroke={lit ? "#34d399" : "rgba(148,163,184,.3)"}
-                  strokeWidth={lit ? 2.6 : 1.5}
+                  stroke={lit ? "#34d399" : "rgba(255,255,255,.16)"}
+                  strokeWidth={lit ? 2 : 1.25}
                   strokeLinecap="round"
-                  style={{ opacity: done && !lit ? 0.25 : 1, transition: "all .5s ease" }}
+                  style={{ opacity: done && !lit ? 0.35 : 1, transition: "all .45s ease" }}
                 />
               );
             })}
@@ -132,18 +123,18 @@ export default function InteractiveMap({ auto = false, initial = 0 }: { auto?: b
               const dim = done && !inPath;
               return (
                 <g key={x.id} style={{ animation: "pop .5s ease both", animationDelay: `${i * 70}ms`, transformBox: "fill-box", transformOrigin: "center" }}>
-                  <g style={{ opacity: dim ? 0.3 : 1, transition: "opacity .5s ease", filter: isHit ? "drop-shadow(0 0 10px rgba(52,211,153,.65))" : "none" }}>
+                  <g style={{ opacity: dim ? 0.35 : 1, transition: "opacity .45s ease" }}>
                     <rect
-                      x={x.x} y={x.y} width={x.w} height={H} rx={12}
-                      fill={x.root ? "url(#im-root)" : isHit ? "rgba(16,185,129,.38)" : inPath ? "rgba(16,185,129,.14)" : "rgba(255,255,255,.04)"}
-                      stroke={isHit ? "#6ee7b7" : inPath ? "rgba(52,211,153,.6)" : "rgba(255,255,255,.12)"}
-                      strokeWidth={isHit ? 1.8 : 1}
-                      style={{ transition: "all .5s ease" }}
+                      x={x.x} y={x.y} width={x.w} height={H} rx={6}
+                      fill={x.root ? "#34d399" : isHit ? "rgba(52,211,153,.2)" : "#0c1312"}
+                      stroke={x.root ? "#34d399" : isHit ? "#34d399" : inPath ? "rgba(52,211,153,.55)" : "rgba(255,255,255,.16)"}
+                      strokeWidth={isHit ? 1.75 : 1}
+                      style={{ transition: "all .45s ease" }}
                     />
                     <text
                       x={x.x + x.w / 2} y={x.y + H / 2 + 4.5} textAnchor="middle" fontSize="13" fontWeight={x.root || isHit ? 600 : 500}
-                      fill={x.root || isHit ? "#fff" : inPath ? "#d1fae5" : "#cbd5e1"}
-                      style={{ fontFamily: "var(--font-geist-sans), system-ui, sans-serif", transition: "fill .5s ease" }}
+                      fill={x.root ? "#04130d" : isHit ? "#ecfdf5" : inPath ? "#d1fae5" : "#b9c8c2"}
+                      style={{ fontFamily: "var(--font-geist-sans), system-ui, sans-serif", transition: "fill .45s ease" }}
                     >
                       {x.label}
                     </text>
@@ -156,15 +147,15 @@ export default function InteractiveMap({ auto = false, initial = 0 }: { auto?: b
 
         {/* try-it chips */}
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <span className="text-xs text-slate-500">Try:</span>
+          <span className="font-code text-xs text-[#6b7c76]">try:</span>
           {SCENARIOS.map((s, i) => (
             <button
               key={s.q}
               onClick={() => pick(i)}
-              className={`rounded-full border px-3 py-1 text-xs transition ${
+              className={`rounded-md border px-3 py-1 text-xs transition ${
                 i === idx
-                  ? "border-violet-400/50 bg-violet-400/15 text-violet-100"
-                  : "border-white/10 text-slate-400 hover:border-white/25 hover:text-white"
+                  ? "border-emerald-400/60 bg-emerald-400/10 text-emerald-200"
+                  : "border-white/[0.1] text-[#8a9a94] hover:border-white/25 hover:text-white"
               }`}
             >
               {s.q}
