@@ -28,13 +28,13 @@ export default function ConfirmDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[60] grid place-items-center bg-black/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[60] grid place-items-center bg-black/60 p-4"
       onClick={() => !busy && onCancel()}
     >
       <div
         role="alertdialog"
         aria-modal="true"
-        className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#0a100e] p-5 shadow-2xl"
+        className="w-full max-w-sm rounded-lg border border-white/10 bg-[#0a100e] p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-3">
@@ -53,14 +53,14 @@ export default function ConfirmDialog({
             autoFocus
             onClick={onCancel}
             disabled={busy}
-            className="rounded-xl border border-white/10 px-4 py-2 text-sm text-slate-300 hover:bg-white/5 disabled:opacity-50"
+            className="rounded-md border border-white/10 px-4 py-2 text-sm text-slate-300 hover:bg-white/5 disabled:opacity-50"
           >
             Cancel
           </button>
           <button
             onClick={onConfirm}
             disabled={busy}
-            className="rounded-xl bg-rose-500 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-400 disabled:opacity-60"
+            className="rounded-md bg-rose-500 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-400 disabled:opacity-60"
           >
             {busy ? "Deleting..." : confirmLabel}
           </button>

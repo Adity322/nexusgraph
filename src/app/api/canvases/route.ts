@@ -9,11 +9,28 @@ export async function GET() {
   const rows = await prisma.source.findMany({
     where: { userId },
     orderBy: { createdAt: "desc" },
-    select: { id: true, title: true, status: true, createdAt: true, _count: { select: { nodes: true } } },
+    select: {
+      id: true,
+      title: true,
+      status: true,
+      createdAt: true,
+      _count: { select: { nodes: true } },
+      // just the top three levels (root, its children, their children): enough to draw a real
+      // miniature of the map on the dashboard without sending every concept of every canvas
+      nodes: {
+        where: {
+          OR: [{ parentId: null }, { parent: { parentId: null } }, { parent: { parent: { parentId: null } } }],
+        },
+        orderBy: { createdAt: "asc" },
+        take: 40,
+        select: { id: true, label: true, parentId: true },
+      },
+    },
   });
   return NextResponse.json({
     canvases: rows.map((r) => ({
       id: r.id, title: r.title, status: r.status, createdAt: r.createdAt, nodeCount: r._count.nodes,
+      nodes: r.nodes,
     })),
   });
 }
