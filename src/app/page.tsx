@@ -4,6 +4,7 @@ import LandingNav from "@/components/LandingNav";
 import Logo from "@/components/Logo";
 import InteractiveMap from "@/components/InteractiveMap";
 import { FaqArt, NetArt, StepArt } from "@/components/Illustrations";
+import UseCaseCard from "@/components/UseCaseCard";
 
 export const metadata: Metadata = {
   title: "NexusGraph — Turn notes into knowledge maps",
@@ -44,9 +45,9 @@ const FEATURES = [
 ];
 
 const USES = [
-  { title: "Students", body: "Turn lecture notes and textbook chapters into a revision map you can search the night before an exam." },
-  { title: "Researchers", body: "See the structure of a dense paper at a glance, then jump straight to the idea you need." },
-  { title: "Self-learners", body: "Make sense of articles, docs and meeting notes by seeing how the ideas connect instead of re-reading them." },
+  { title: "Students", image: "/images/students.jpg", alt: "A student studying with notes and a laptop", body: "Turn lecture notes and textbook chapters into a revision map you can search the night before an exam." },
+  { title: "Researchers", image: "/images/researchers.jpg", alt: "A researcher reading papers at a desk", body: "See the structure of a dense paper at a glance, then jump straight to the idea you need." },
+  { title: "Self-learners", image: "/images/self-learners.jpg", alt: "A notebook and coffee on a desk at home", body: "Make sense of articles, docs and meeting notes by seeing how the ideas connect instead of re-reading them." },
 ];
 
 const FAQ = [
@@ -198,10 +199,7 @@ export default function Landing() {
           <h2 className="max-w-xl text-3xl font-medium leading-tight tracking-tight text-white sm:text-4xl">For anyone with more notes than time.</h2>
           <div className="mt-14 grid gap-10 md:grid-cols-3">
             {USES.map((u) => (
-              <div key={u.title} className={`pt-6 ${rule}`}>
-                <h3 className="font-display text-3xl text-white">{u.title}</h3>
-                <p className={`mt-3 leading-relaxed ${muted}`}>{u.body}</p>
-              </div>
+              <UseCaseCard key={u.title} title={u.title} body={u.body} src={u.image} alt={u.alt} />
             ))}
           </div>
         </div>

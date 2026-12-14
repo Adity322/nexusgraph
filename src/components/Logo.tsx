@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { useId } from "react";
 
-export default function Logo({ href = "/" }: { href?: string }) {
+export default function Logo({ href = "/", tone = "light" }: { href?: string; tone?: "light" | "dark" }) {
   // unique per instance so two logos on one page never share (or lose) a gradient
   const gid = `logo-g-${useId().replace(/:/g, "")}`;
   return (
@@ -25,7 +25,7 @@ export default function Logo({ href = "/" }: { href?: string }) {
           <circle cx="15" cy="49" r="5" />
         </g>
       </svg>
-      <span className="text-lg font-semibold tracking-tight text-white">NexusGraph</span>
+      <span className={`text-lg font-semibold tracking-tight ${tone === "dark" ? "text-[#14201b]" : "text-white"}`}>NexusGraph</span>
     </Link>
   );
 }
