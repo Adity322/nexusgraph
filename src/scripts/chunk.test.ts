@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chunkSemantic, groupUnits, planChunks, splitSentences, SPLIT_DEFAULTS } from "../src/lib/chunk";
+import { chunkSemantic, groupUnits, planChunks, splitSentences, SPLIT_DEFAULTS } from "../lib/chunk";
 
 function fakeEmbed(texts: string[]): Promise<number[][]> {
   const dim = 128;
