@@ -3,8 +3,8 @@ import { Worker } from "bullmq";
 import { ZodError } from "zod";
 import { prisma } from "../lib/db";
 import { connection } from "../lib/queue";
-import { chunkText } from "../lib/chunk";
-import { extractTree, embed, type Tree } from "../lib/llm";
+import { chunkText, chunkSemantic } from "../lib/chunk";
+import { extractTree, embed, embedMany, type Tree } from "../lib/llm";
 import { Prisma } from "@prisma/client";
 
 
@@ -68,7 +68,17 @@ const worker = new Worker(
     const source = await prisma.source.findUniqueOrThrow({ where: { id: sourceId } });
     await prisma.source.update({ where: { id: sourceId }, data: { status: "PROCESSING" } });
 
-    for (const chunk of chunkText(source.rawText)) {
+    // FR-4: split where the meaning changes; fall back to plain paragraphs if embedding fails
+    let chunks: string[];
+    try {
+      chunks = await chunkSemantic(source.rawText, embedMany);
+    } catch (e) {
+      console.error("[worker] semantic chunking failed, using paragraph chunks:", e instanceof Error ? e.message : e);
+      chunks = chunkText(source.rawText);
+    }
+    console.log(`[worker] source ${sourceId}: ${source.rawText.length} chars -> ${chunks.length} chunks`);
+
+    for (const chunk of chunks) {
       let tree: Tree;
       try {
         tree = await extractTree(chunk);

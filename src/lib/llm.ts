@@ -63,6 +63,21 @@ export async function embed(text: string): Promise<number[]> {
   return normalize(res.embeddings![0].values!); // normalize truncated vectors
 }
 
+/** Embeds many texts with few requests (used by the semantic chunker). */
+export async function embedMany(texts: string[]): Promise<number[][]> {
+  const out: number[][] = [];
+  for (let i = 0; i < texts.length; i += 50) {
+    const res = await ai.models.embedContent({
+      model: "gemini-embedding-001",
+      contents: texts.slice(i, i + 50),
+      config: { taskType: "SEMANTIC_SIMILARITY", outputDimensionality: DIM },
+    });
+    for (const e of res.embeddings ?? []) out.push(normalize(e.values ?? []));
+  }
+  if (out.length !== texts.length) throw new Error("embedding count mismatch");
+  return out;
+}
+
 export async function extractTree(chunk: string): Promise<Tree> {
   const res = await generate(
     "Extract a hierarchical concept tree from the text below.\n" +
