@@ -16,6 +16,17 @@ export default function Toast({ toast, onClose }: { toast: ToastState; onClose: 
     >
       <span className={`h-2 w-2 rounded-full ${ok ? "bg-emerald-400" : "bg-rose-400"}`} />
       <span>{toast.msg}</span>
+      {toast.action && (
+        <button
+          onClick={() => {
+            toast.action!.onClick();
+            onClose();
+          }}
+          className="rounded border border-current px-2 py-0.5 text-xs font-semibold hover:bg-white/10"
+        >
+          {toast.action.label}
+        </button>
+      )}
       <button onClick={onClose} className="ml-1 text-xs opacity-70 hover:opacity-100">
         Dismiss
       </button>

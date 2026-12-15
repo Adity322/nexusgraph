@@ -114,3 +114,89 @@ export function layoutMindMap(title: string, nodes: CNode[]): Placed[] {
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// FR-15: incremental re-layout
+//
+// A node that already has a stored position is never touched. Only nodes with no
+// position (new ones) are placed: under their parent, in the first free slot to
+// the right of whatever is already there. The first extraction, when nothing is
+// positioned yet, falls back to the full tidy-tree layout above.
+// ---------------------------------------------------------------------------
+
+export type Pos = { x: number; y: number };
+
+const hasPos = (n: CNode) => n.x != null && n.y != null;
+const COLLIDE_X = NODE_W + 24; // centres closer than this on the same row overlap
+const COLLIDE_Y = NODE_H + 24;
+
+export function placeFresh(title: string, nodes: CNode[]): Map<string, Pos> {
+  const out = new Map<string, Pos>();
+  const fresh = nodes.filter((n) => !hasPos(n));
+  if (fresh.length === 0) return out;
+
+  const pinned = nodes.filter(hasPos);
+  if (pinned.length === 0) {
+    // nothing to preserve: lay the whole tree out
+    for (const p of layoutMindMap(title, nodes)) if (p.id !== CENTER_ID) out.set(p.id, { x: p.x, y: p.y });
+    return out;
+  }
+
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const depthOf = (n: CNode): number => {
+    let d = 0;
+    let cur: CNode | undefined = n;
+    const seen = new Set<string>();
+    while (cur?.parentId && byId.has(cur.parentId) && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      cur = byId.get(cur.parentId);
+      d++;
+    }
+    return d;
+  };
+
+  // everything already on the canvas, as occupied rectangles (top-left origin, like the stored x/y)
+  const taken: Pos[] = pinned.map((n) => ({ x: n.x as number, y: n.y as number }));
+  const posOf = (id: string): Pos | undefined => {
+    const n = byId.get(id);
+    return n && hasPos(n) ? { x: n.x as number, y: n.y as number } : out.get(id);
+  };
+  const free = (x: number, y: number) => !taken.some((t) => Math.abs(t.x - x) < COLLIDE_X && Math.abs(t.y - y) < COLLIDE_Y);
+
+  // parents before children, so a new child can hang under a new parent placed a moment ago
+  const order = fresh.map((n) => ({ n, d: depthOf(n) })).sort((a, b) => a.d - b.d);
+  const rootYs = pinned.filter((n) => !n.parentId || !byId.has(n.parentId)).map((n) => n.y as number);
+
+  for (const { n } of order) {
+    const parent = n.parentId ? posOf(n.parentId) : undefined;
+    let x: number;
+    let y: number;
+    if (parent) {
+      y = parent.y + ROW;
+      const sibs = nodes
+        .filter((s) => s.parentId === n.parentId && s.id !== n.id)
+        .map((s) => posOf(s.id))
+        .filter((p): p is Pos => !!p);
+      // directly below the parent if it has no children yet, otherwise right after its last child
+      x = sibs.length ? Math.max(...sibs.map((s) => s.x)) + SLOT : parent.x;
+    } else {
+      y = rootYs.length ? rootYs.reduce((a, b) => a + b, 0) / rootYs.length : 0;
+      const row = taken.filter((t) => Math.abs(t.y - y) < COLLIDE_Y).map((t) => t.x);
+      x = row.length ? Math.max(...row) + SLOT : 0;
+    }
+    while (!free(x, y)) x += SLOT;
+    const p = { x, y };
+    out.set(n.id, p);
+    taken.push(p);
+  }
+  return out;
+}
+
+// Same shape as layoutMindMap, but positions are filled in incrementally.
+export function layoutIncremental(title: string, nodes: CNode[]): Placed[] {
+  const fill = placeFresh(title, nodes);
+  return layoutMindMap(
+    title,
+    nodes.map((n) => (fill.has(n.id) ? { ...n, ...fill.get(n.id)! } : n))
+  );
+}

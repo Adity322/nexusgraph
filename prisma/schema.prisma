@@ -17,6 +17,7 @@ model Source {
   user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   nodes     Node[]
   citations Citation[]
+  events    GraphEvent[]
 
   @@index([userId])
 }
@@ -36,6 +37,8 @@ model Node {
   y         Float?
   color     String?
   icon      String?
+  // FR-12: deletes are soft so History can restore them; every read filters deletedAt = null
+  deletedAt DateTime?
   createdAt DateTime               @default(now())
   updatedAt DateTime               @updatedAt
 
@@ -53,10 +56,15 @@ model Citation {
 }
 
 model GraphEvent {
-  id        String   @id @default(cuid())
-  type      String   // NODE_CREATED | NODE_MERGED | NODE_DELETED ...
+  id        String    @id @default(cuid())
+  type      String    // NODE_CREATED | NODE_MERGED | NODE_RENAMED | NODE_STYLED | NODE_DELETED
   payload   Json
-  createdAt DateTime @default(now())
+  sourceId  String?   // the canvas this change belongs to
+  source    Source?   @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  undoneAt  DateTime? // set when the change has been undone from the History panel
+  createdAt DateTime  @default(now())
+
+  @@index([sourceId, createdAt])
 }
 
 model User {

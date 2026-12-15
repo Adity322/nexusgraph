@@ -13,7 +13,7 @@ import StatusPill from "@/components/StatusPill";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import Toast from "@/components/Toast";
 import { useToast } from "@/lib/useToast";
-import { layoutMindMap, NODE_W, NODE_H, type CNode } from "@/lib/layout";
+import { layoutIncremental, NODE_W, NODE_H, type CNode } from "@/lib/layout";
 
 const PALETTE = ["#34d399", "#22d3ee", "#a3e635", "#fbbf24", "#fb7185", "#f472b6"];
 const ICONS = ["💡", "📌", "⭐", "🔥", "⚠️", "✅", "❓", "📚", "🔗", "🎯"];
@@ -29,6 +29,34 @@ type Api = { id: string; title: string; status: string; createdAt: string; nodes
 type Pending = { kind: "node" | "canvas"; title: string; message: string };
 type Hit = { id: string; label: string; sim: number };
 type SearchState = { q: string; matches: Hit[]; pathIds: string[] } | null;
+type HistoryEvent = {
+  id: string; type: string; createdAt: string; undoneAt: string | null; undoable: boolean;
+  payload: Record<string, unknown>;
+};
+type HistoryState = { events: HistoryEvent[]; nextUndoId: string | null };
+
+// one line per logged change, for the History panel
+function describeEvent(e: HistoryEvent): string {
+  const p = e.payload;
+  const q = (v: unknown) => `"${String(v ?? "")}"`;
+  switch (e.type) {
+    case "NODE_RENAMED":
+      return `Renamed ${q(p.from)} to ${q(p.to)}`;
+    case "NODE_STYLED": {
+      const to = (p.to ?? {}) as Record<string, unknown>;
+      const what = "color" in to && "icon" in to ? "color and icon" : "icon" in to ? "icon" : "color";
+      return p.label ? `Changed the ${what} of ${q(p.label)}` : `Changed a concept's ${what}`;
+    }
+    case "NODE_DELETED": {
+      const subs = Number(p.removed ?? 1) - 1;
+      return `Deleted ${q(p.label)}${subs > 0 ? ` and ${subs} sub-concept${subs === 1 ? "" : "s"}` : ""}`;
+    }
+    case "NODE_MERGED":
+      return `Merged ${q(p.label)} into ${q(p.mergedInto)}`;
+    default:
+      return e.type;
+  }
+}
 
 function subtreeIds(nodes: CNode[], rootId: string): string[] {
   const kids = new Map<string, string[]>();
@@ -85,6 +113,12 @@ function CanvasInner() {
   const { fitView } = useReactFlow();
 
   const [data, setData] = useState<Api | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  // FR-12 history panel
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<HistoryState>({ events: [], nextUndoId: null });
+  const [histRev, setHistRev] = useState(0);
+  const [undoing, setUndoing] = useState(false);
   const [missing, setMissing] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -161,9 +195,27 @@ function CanvasInner() {
       stop = true;
       clearTimeout(timer);
     };
-  }, [id, router]);
+  }, [id, router, reloadKey]);
 
-  const placed = useMemo(() => (data ? layoutMindMap(data.title, data.nodes) : []), [data]);
+  // FR-15: nodes that already have a stored position stay exactly where they are; only new ones are placed
+  const placed = useMemo(() => (data ? layoutIncremental(data.title, data.nodes) : []), [data]);
+
+  // FR-12: the change log (kept fresh after every edit, undo and finished extraction)
+  const finished = data?.status === "DONE" || data?.status === "FAILED";
+  useEffect(() => {
+    if (!finished) return;
+    let stop = false;
+    fetch(`/api/canvases/${id}/history`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: HistoryState | null) => {
+        if (j && !stop) setHistory(j);
+      })
+      .catch(() => {});
+    return () => {
+      stop = true;
+    };
+  }, [id, finished, histRev]);
+  const bumpHistory = useCallback(() => setHistRev((n) => n + 1), []);
 
   // completion: banner, fit the map into view, desktop notification if the tab is hidden
   useEffect(() => {
@@ -280,6 +332,52 @@ function CanvasInner() {
     [setNodes]
   );
 
+  // FR-12: revert the most recent change, then reload the canvas from the server
+  const undo = useCallback(
+    async (eventId?: string) => {
+      if (undoing) return;
+      setUndoing(true);
+      try {
+        const r = await fetch(`/api/canvases/${id}/history/undo`, {
+          method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ eventId }),
+        });
+        const j = (await r.json().catch(() => ({}))) as { error?: string };
+        if (!r.ok) show(j.error ?? "Could not undo that change", "error");
+        else {
+          show("Change undone");
+          setReloadKey((n) => n + 1);
+        }
+      } catch {
+        show("Could not undo that change", "error");
+      } finally {
+        setUndoing(false);
+        bumpHistory();
+      }
+    },
+    [id, undoing, show, bumpHistory]
+  );
+
+  // Ctrl/Cmd+Z, unless the person is typing in a field (where it should undo their typing)
+  const undoRef = useRef(undo);
+  const canUndoRef = useRef(false);
+  const canUndo = !!history.nextUndoId && !!finished;
+  useEffect(() => {
+    undoRef.current = undo;
+    canUndoRef.current = canUndo;
+  }, [undo, canUndo]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== "z" || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (!canUndoRef.current) return;
+      e.preventDefault();
+      undoRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   function focusNode(nid: string) {
     select(nid);
     fitView({ nodes: [{ id: nid }], duration: 500, padding: 1.2, maxZoom: 1.1 });
@@ -305,8 +403,9 @@ function CanvasInner() {
       setData((d) => d && { ...d, nodes: d.nodes.map((n) => (n.id === nid ? { ...n, ...patch } : n)) });
       const r = await fetch(`/api/nodes/${nid}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(patch) });
       if (!r.ok) flash("Could not save that change");
+      else bumpHistory();
     },
-    [flash]
+    [flash, bumpHistory]
   );
 
   function commitLabel() {
@@ -334,8 +433,8 @@ function CanvasInner() {
       title: `Delete "${selected.label}"?`,
       message:
         subs > 0
-          ? `This also removes its ${subs} sub-concept${subs === 1 ? "" : "s"}. This cannot be undone.`
-          : "This concept will be removed from the map. This cannot be undone.",
+          ? `This also removes its ${subs} sub-concept${subs === 1 ? "" : "s"}. You can bring them back from History.`
+          : "This concept will be removed from the map. You can bring it back from History.",
     });
   }
 
@@ -361,7 +460,12 @@ function CanvasInner() {
         const set = new Set(gone);
         select(null);
         setData((d) => d && { ...d, nodes: d.nodes.filter((n) => !set.has(n.id)) });
-        show(gone.length > 1 ? `Deleted "${label}" and ${gone.length - 1} sub-concepts` : `Deleted "${label}"`);
+        show(
+          gone.length > 1 ? `Deleted "${label}" and ${gone.length - 1} sub-concepts` : `Deleted "${label}"`,
+          "success",
+          { label: "Undo", onClick: () => undo() }
+        );
+        bumpHistory();
       } else {
         const r = await fetch(`/api/canvases/${id}`, { method: "DELETE" });
         if (!r.ok) throw new Error("delete failed");
@@ -380,9 +484,10 @@ function CanvasInner() {
   async function resetLayout() {
     const r = await fetch(`/api/canvases/${id}/layout`, { method: "DELETE" });
     if (!r.ok) return flash("Could not reset the layout");
-    setData((d) => d && { ...d, nodes: d.nodes.map((n) => ({ ...n, x: null, y: null })) });
+    // the server laid the whole tree out again and stored it; load those positions
+    setReloadKey((n) => n + 1);
     userMoved.current = false;
-    setTimeout(() => fitView({ duration: 500, padding: 0.25 }), 150);
+    setTimeout(() => fitView({ duration: 500, padding: 0.25 }), 400);
   }
 
   if (missing) {
@@ -471,6 +576,23 @@ function CanvasInner() {
         )}
 
         <div className="ml-auto flex items-center gap-2">
+          <button
+            onClick={() => undo()}
+            disabled={!history.nextUndoId || !finished || undoing}
+            title="Undo the last change (Ctrl/Cmd+Z)"
+            className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-300 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Undo
+          </button>
+          <button
+            onClick={() => setHistoryOpen((o) => !o)}
+            aria-pressed={historyOpen}
+            className={`rounded-lg border px-3 py-1.5 text-sm hover:bg-white/5 ${
+              historyOpen ? "border-emerald-400/50 text-emerald-200" : "border-white/10 text-slate-300"
+            }`}
+          >
+            History
+          </button>
           <button
             onClick={resetLayout}
             className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-300 hover:bg-white/5"
@@ -576,6 +698,52 @@ function CanvasInner() {
             <p className="mt-1 text-xs text-slate-500">Nothing was extracted, or every concept was deleted.</p>
           </div>
         </div>
+      )}
+
+      {historyOpen && (
+        <aside
+          aria-label="History"
+          className="absolute left-4 top-20 z-20 flex max-h-[calc(100vh-7rem)] w-80 flex-col rounded-2xl border border-white/10 bg-[#0a100e]/90 shadow-2xl backdrop-blur-xl"
+        >
+          <div className="flex items-center justify-between px-4 pt-4">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">History</p>
+            <button onClick={() => setHistoryOpen(false)} className="px-1 text-slate-400 hover:text-white">x</button>
+          </div>
+          <p className="px-4 pt-1 text-xs text-slate-500">Changes are undone newest first. Deleted concepts can be restored.</p>
+          <ul className="mt-3 flex-1 space-y-1 overflow-y-auto px-2 pb-3">
+            {history.events.length === 0 && (
+              <li className="px-2 py-3 text-sm text-slate-400">
+                {finished ? "No changes yet." : "History appears once extraction finishes."}
+              </li>
+            )}
+            {history.events.map((e) => {
+              const next = e.id === history.nextUndoId;
+              return (
+                <li
+                  key={e.id}
+                  className={`rounded-lg px-2.5 py-2 ${next ? "bg-white/[0.06]" : ""} ${e.undoneAt ? "opacity-50" : ""}`}
+                >
+                  <p className={`text-sm text-slate-200 ${e.undoneAt ? "line-through" : ""}`}>{describeEvent(e)}</p>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500">
+                      {new Date(e.createdAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                      {e.undoneAt ? " - undone" : ""}
+                    </span>
+                    {next && (
+                      <button
+                        onClick={() => undo(e.id)}
+                        disabled={undoing}
+                        className="rounded-md border border-emerald-400/40 px-2 py-0.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-400/10 disabled:opacity-50"
+                      >
+                        Undo
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </aside>
       )}
 
       {selected && (

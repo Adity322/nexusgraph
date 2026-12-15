@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { embed } from "@/lib/llm";
 import { getUserId } from "@/lib/session";
+import { patchNode, softDeleteSubtree } from "@/lib/history";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -16,8 +17,8 @@ const Patch = z.object({
 
 async function findOwned(id: string, userId: string) {
   return prisma.node.findFirst({
-    where: { id, source: { userId } },
-    select: { label: true, sourceId: true },
+    where: { id, deletedAt: null, source: { userId } },
+    select: { label: true, color: true, icon: true, sourceId: true },
   });
 }
 
@@ -33,12 +34,10 @@ export async function PATCH(req: Request, { params }: Ctx) {
   const node = await findOwned(id, userId);
   if (!node) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  await prisma.node.update({ where: { id }, data: { label, color, icon, x, y } });
+  // FR-12: edits are logged with their previous values (see patchNode)
+  const { renamed } = await patchNode(id, node, { label, color, icon, x, y });
 
-  if (label && label !== node.label) {
-    await prisma.graphEvent.create({
-      data: { type: "NODE_RENAMED", payload: { nodeId: id, from: node.label, to: label, sourceId: node.sourceId } },
-    });
+  if (renamed && label) {
     try {
       const vec = await embed(label);
       const lit = `[${vec.join(",")}]`;
@@ -46,11 +45,6 @@ export async function PATCH(req: Request, { params }: Ctx) {
     } catch (e) {
       console.error("[nodes] re-embed failed", e);
     }
-  }
-  if (color !== undefined || icon !== undefined) {
-    await prisma.graphEvent.create({
-      data: { type: "NODE_STYLED", payload: { nodeId: id, color, icon, sourceId: node.sourceId } },
-    });
   }
   return NextResponse.json({ ok: true });
 }
@@ -63,20 +57,7 @@ export async function DELETE(_: Request, { params }: Ctx) {
   const node = await findOwned(id, userId);
   if (!node) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  const all = await prisma.node.findMany({ where: { sourceId: node.sourceId }, select: { id: true, parentId: true } });
-  const kids = new Map<string, string[]>();
-  for (const n of all) if (n.parentId) kids.set(n.parentId, [...(kids.get(n.parentId) ?? []), n.id]);
-  const ids: string[] = [];
-  const stack = [id];
-  while (stack.length) {
-    const cur = stack.pop()!;
-    ids.push(cur);
-    stack.push(...(kids.get(cur) ?? []));
-  }
-
-  await prisma.node.deleteMany({ where: { id: { in: ids } } });
-  await prisma.graphEvent.create({
-    data: { type: "NODE_DELETED", payload: { nodeId: id, label: node.label, removed: ids.length, sourceId: node.sourceId } },
-  });
+  // FR-12: soft delete, so History can restore it
+  const ids = await softDeleteSubtree(node.sourceId, id, node.label);
   return NextResponse.json({ ok: true, removed: ids.length });
 }

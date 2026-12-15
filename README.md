@@ -42,6 +42,8 @@ Every concept keeps a **citation** to each source that contributed to it, and ev
 - Embedding-based deduplication with pgvector (configurable merge threshold)
 - Guard against merging a node into its own ancestors
 - Source citations per node and a `GraphEvent` audit log (`NODE_CREATED` / `NODE_MERGED`)
+- **Incremental layout (FR-15):** node positions are stored, and when new concepts arrive only they are placed (under their parent, in the first free slot). Nodes already on the canvas never move; "Reset layout" is the one action that lays everything out again
+- **History and undo (FR-12):** a History panel on each canvas lists renames, style changes, deletes and merges. Undo (button, panel, or Ctrl/Cmd+Z) reverts the most recent change first. Deletes are soft (`Node.deletedAt`), so a deleted concept and its sub-concepts come back exactly where they were; undoing a merge splits the concept back out and moves the children grafted by that merge
 - Background processing with 3 retries and exponential backoff (rides out Gemini 429/503 spikes)
 
 ## Data model
@@ -49,7 +51,8 @@ Every concept keeps a **citation** to each source that contributed to it, and ev
 - **Source**: `id, title, rawText, type, status (PENDING | PROCESSING | DONE | FAILED), createdAt`
 - **Node**: `id, label, embedding vector(768), parentId (self-relation), createdAt, updatedAt`
 - **Citation**: `id, nodeId, sourceId`, unique per `(nodeId, sourceId)`
-- **GraphEvent**: `id, type, payload (JSON), createdAt`
+- **GraphEvent**: `id, type, payload (JSON), sourceId, undoneAt, createdAt`
+- **Node** also has `x, y, color, icon` (canvas state) and `deletedAt` (soft delete)
 
 ## Getting started
 
@@ -175,3 +178,12 @@ docker-compose.yml           # Redis
 
 - Do not add `export const runtime = "nodejs"` to route handlers: this project has `cacheComponents` enabled, which rejects it (route handlers run on Node by default).
 - The worker uses relative imports (`../lib/...`) because `tsx` doesn't resolve the `@/` path alias.
+
+## Tests
+
+```bash
+npm test                      # unit tests (chunking, layout); DB tests are skipped
+NG_TEST_DB=1 DATABASE_URL=postgresql://... npx tsx --test scripts/history.db.test.ts
+```
+
+The history tests need a throwaway Postgres with pgvector and all migrations applied (`npx prisma migrate deploy`).

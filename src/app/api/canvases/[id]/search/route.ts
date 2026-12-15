@@ -26,7 +26,7 @@ if (!owns) return NextResponse.json({ error: "Not found" }, { status: 404 });
   const rows = await prisma.$queryRaw<{ id: string; label: string; sim: number }[]>`
     SELECT id, label, 1 - (embedding <=> ${lit}::vector) AS sim
     FROM "Node"
-    WHERE "sourceId" = ${id} AND embedding IS NOT NULL
+    WHERE "sourceId" = ${id} AND "deletedAt" IS NULL AND embedding IS NOT NULL
     ORDER BY embedding <=> ${lit}::vector
     LIMIT 8`;
   if (rows.length === 0) return NextResponse.json({ matches: [], pathIds: [] });
@@ -39,7 +39,7 @@ if (!owns) return NextResponse.json({ error: "Not found" }, { status: 404 });
     .map((r) => ({ id: r.id, label: r.label, sim: Number(r.sim) }));
 
   // the relevant subgraph: matches + their ancestors + their direct children
-  const all = await prisma.node.findMany({ where: { sourceId: id }, select: { id: true, parentId: true } });
+  const all = await prisma.node.findMany({ where: { sourceId: id, deletedAt: null }, select: { id: true, parentId: true } });
   const parentOf = new Map(all.map((n) => [n.id, n.parentId]));
   const matchIds = new Set(matches.map((m) => m.id));
   const path = new Set<string>();

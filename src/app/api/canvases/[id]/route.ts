@@ -17,6 +17,7 @@ export async function GET(_: Request, { params }: Ctx) {
       status: true,
       createdAt: true,
       nodes: {
+        where: { deletedAt: null },
         select: { id: true, label: true, parentId: true, mentions: true, x: true, y: true, color: true, icon: true },
         orderBy: { createdAt: "asc" },
       },

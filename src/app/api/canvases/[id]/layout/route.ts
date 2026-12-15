@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getUserId } from "@/lib/session";
+import { relayoutAll } from "@/lib/placement";
 
 export async function DELETE(_: Request, { params }: { params: Promise<{ id: string }> }) {
   const userId = await getUserId();
@@ -10,6 +11,7 @@ export async function DELETE(_: Request, { params }: { params: Promise<{ id: str
   const owns = await prisma.source.findFirst({ where: { id, userId }, select: { id: true } });
   if (!owns) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  const r = await prisma.node.updateMany({ where: { sourceId: id }, data: { x: null, y: null } });
-  return NextResponse.json({ ok: true, count: r.count });
+  // FR-15: a reset is the one case where everything moves: lay the whole tree out again and store it
+  const count = await relayoutAll(id);
+  return NextResponse.json({ ok: true, count });
 }

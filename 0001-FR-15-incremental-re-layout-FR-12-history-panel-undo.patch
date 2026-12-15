@@ -1,0 +1,1405 @@
+From 850d496562b70ac510e4056d165d582ca3d2336e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 11:31:13 +0000
+Subject: [PATCH] FR-15 incremental re-layout; FR-12 history panel, undo and
+ soft deletes
+
+---
+ README.md                                     |  16 +-
+ .../migration.sql                             |  21 ++
+ prisma/schema.prisma                          |  14 +-
+ scripts/history.db.test.ts                    | 158 +++++++++++
+ scripts/layout.test.ts                        |  90 ++++++
+ src/app/api/canvases/[id]/history/route.ts    |  15 +
+ .../api/canvases/[id]/history/undo/route.ts   |  27 ++
+ src/app/api/canvases/[id]/layout/route.ts     |   6 +-
+ src/app/api/canvases/[id]/route.ts            |   1 +
+ src/app/api/canvases/[id]/search/route.ts     |   4 +-
+ src/app/api/canvases/route.ts                 |   3 +-
+ src/app/api/nodes/[id]/route.ts               |  35 +--
+ src/app/canvas/[id]/page.tsx                  | 186 ++++++++++++-
+ src/components/Toast.tsx                      |  11 +
+ src/lib/history.ts                            | 256 ++++++++++++++++++
+ src/lib/layout.ts                             |  86 ++++++
+ src/lib/placement.ts                          |  27 ++
+ src/lib/useToast.ts                           |  10 +-
+ src/worker/index.ts                           |  33 ++-
+ 19 files changed, 943 insertions(+), 56 deletions(-)
+ create mode 100644 prisma/migrations/20261215120000_history_soft_delete/migration.sql
+ create mode 100644 scripts/history.db.test.ts
+ create mode 100644 scripts/layout.test.ts
+ create mode 100644 src/app/api/canvases/[id]/history/route.ts
+ create mode 100644 src/app/api/canvases/[id]/history/undo/route.ts
+ create mode 100644 src/lib/history.ts
+ create mode 100644 src/lib/placement.ts
+
+diff --git a/README.md b/README.md
+index f66dcfb..e810a7e 100644
+--- a/README.md
++++ b/README.md
+@@ -42,6 +42,8 @@ Every concept keeps a **citation** to each source that contributed to it, and ev
+ - Embedding-based deduplication with pgvector (configurable merge threshold)
+ - Guard against merging a node into its own ancestors
+ - Source citations per node and a `GraphEvent` audit log (`NODE_CREATED` / `NODE_MERGED`)
++- **Incremental layout (FR-15):** node positions are stored, and when new concepts arrive only they are placed (under their parent, in the first free slot). Nodes already on the canvas never move; "Reset layout" is the one action that lays everything out again
++- **History and undo (FR-12):** a History panel on each canvas lists renames, style changes, deletes and merges. Undo (button, panel, or Ctrl/Cmd+Z) reverts the most recent change first. Deletes are soft (`Node.deletedAt`), so a deleted concept and its sub-concepts come back exactly where they were; undoing a merge splits the concept back out and moves the children grafted by that merge
+ - Background processing with 3 retries and exponential backoff (rides out Gemini 429/503 spikes)
+ 
+ ## Data model
+@@ -49,7 +51,8 @@ Every concept keeps a **citation** to each source that contributed to it, and ev
+ - **Source**: `id, title, rawText, type, status (PENDING | PROCESSING | DONE | FAILED), createdAt`
+ - **Node**: `id, label, embedding vector(768), parentId (self-relation), createdAt, updatedAt`
+ - **Citation**: `id, nodeId, sourceId`, unique per `(nodeId, sourceId)`
+-- **GraphEvent**: `id, type, payload (JSON), createdAt`
++- **GraphEvent**: `id, type, payload (JSON), sourceId, undoneAt, createdAt`
++- **Node** also has `x, y, color, icon` (canvas state) and `deletedAt` (soft delete)
+ 
+ ## Getting started
+ 
+@@ -174,4 +177,13 @@ docker-compose.yml           # Redis
+ ## Notes for contributors
+ 
+ - Do not add `export const runtime = "nodejs"` to route handlers: this project has `cacheComponents` enabled, which rejects it (route handlers run on Node by default).
+-- The worker uses relative imports (`../lib/...`) because `tsx` doesn't resolve the `@/` path alias.
+\ No newline at end of file
++- The worker uses relative imports (`../lib/...`) because `tsx` doesn't resolve the `@/` path alias.
++
++## Tests
++
++```bash
++npm test                      # unit tests (chunking, layout); DB tests are skipped
++NG_TEST_DB=1 DATABASE_URL=postgresql://... npx tsx --test scripts/history.db.test.ts
++```
++
++The history tests need a throwaway Postgres with pgvector and all migrations applied (`npx prisma migrate deploy`).
+diff --git a/prisma/migrations/20261215120000_history_soft_delete/migration.sql b/prisma/migrations/20261215120000_history_soft_delete/migration.sql
+new file mode 100644
+index 0000000..e3470de
+--- /dev/null
++++ b/prisma/migrations/20261215120000_history_soft_delete/migration.sql
+@@ -0,0 +1,21 @@
++-- FR-12: soft deletes + per-canvas history with undo
++
++-- AlterTable
++ALTER TABLE "Node" ADD COLUMN     "deletedAt" TIMESTAMP(3);
++
++-- AlterTable
++ALTER TABLE "GraphEvent" ADD COLUMN     "sourceId" TEXT,
++ADD COLUMN     "undoneAt" TIMESTAMP(3);
++
++-- Backfill: existing events kept their canvas id inside the payload.
++-- Only link to canvases that still exist, otherwise the foreign key below would fail.
++UPDATE "GraphEvent" e
++SET "sourceId" = s."id"
++FROM "Source" s
++WHERE s."id" = e."payload"->>'sourceId';
++
++-- CreateIndex
++CREATE INDEX "GraphEvent_sourceId_createdAt_idx" ON "GraphEvent"("sourceId", "createdAt");
++
++-- AddForeignKey
++ALTER TABLE "GraphEvent" ADD CONSTRAINT "GraphEvent_sourceId_fkey" FOREIGN KEY ("sourceId") REFERENCES "Source"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+diff --git a/prisma/schema.prisma b/prisma/schema.prisma
+index 40727d4..166cb7b 100644
+--- a/prisma/schema.prisma
++++ b/prisma/schema.prisma
+@@ -17,6 +17,7 @@ model Source {
+   user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+   nodes     Node[]
+   citations Citation[]
++  events    GraphEvent[]
+ 
+   @@index([userId])
+ }
+@@ -36,6 +37,8 @@ model Node {
+   y         Float?
+   color     String?
+   icon      String?
++  // FR-12: deletes are soft so History can restore them; every read filters deletedAt = null
++  deletedAt DateTime?
+   createdAt DateTime               @default(now())
+   updatedAt DateTime               @updatedAt
+ 
+@@ -53,10 +56,15 @@ model Citation {
+ }
+ 
+ model GraphEvent {
+-  id        String   @id @default(cuid())
+-  type      String   // NODE_CREATED | NODE_MERGED | NODE_DELETED ...
++  id        String    @id @default(cuid())
++  type      String    // NODE_CREATED | NODE_MERGED | NODE_RENAMED | NODE_STYLED | NODE_DELETED
+   payload   Json
+-  createdAt DateTime @default(now())
++  sourceId  String?   // the canvas this change belongs to
++  source    Source?   @relation(fields: [sourceId], references: [id], onDelete: Cascade)
++  undoneAt  DateTime? // set when the change has been undone from the History panel
++  createdAt DateTime  @default(now())
++
++  @@index([sourceId, createdAt])
+ }
+ 
+ model User {
+diff --git a/scripts/history.db.test.ts b/scripts/history.db.test.ts
+new file mode 100644
+index 0000000..4322673
+--- /dev/null
++++ b/scripts/history.db.test.ts
+@@ -0,0 +1,158 @@
++// Integration tests for FR-12 (history / undo / soft delete) and the FR-15 placement pass.
++// They need a real Postgres with pgvector and the migrations applied, so they only run when
++// NG_TEST_DB=1 is set (DATABASE_URL pointing at a throwaway database). `npm test` skips them.
++import { test, before, after } from "node:test";
++import assert from "node:assert/strict";
++
++const RUN = process.env.NG_TEST_DB === "1";
++const opts = { skip: RUN ? false : "set NG_TEST_DB=1 and DATABASE_URL to run" };
++
++const fakeVec = (label: string) => Array.from({ length: 768 }, (_, i) => ((label.charCodeAt(i % label.length) + i) % 7) / 7);
++const deps = { embed: async (t: string) => fakeVec(t) };
++
++type Mods = {
++  prisma: typeof import("../src/lib/db").prisma;
++  H: typeof import("../src/lib/history");
++  P: typeof import("../src/lib/placement");
++};
++let m: Mods;
++const sid = `t${Date.now()}`;
++const uid = `u${sid}`;
++
++before(async () => {
++  if (!RUN) return;
++  m = {
++    prisma: (await import("../src/lib/db")).prisma,
++    H: await import("../src/lib/history"),
++    P: await import("../src/lib/placement"),
++  };
++  await m.prisma.user.create({ data: { id: uid, name: "T", email: `${uid}@t.io` } });
++  await m.prisma.source.create({ data: { id: sid, title: "Test map", rawText: "x", type: "text", status: "DONE", userId: uid } });
++});
++after(async () => {
++  if (!RUN) return;
++  await m.prisma.user.delete({ where: { id: uid } }); // cascades to the source, nodes, events
++  await m.prisma.$disconnect();
++});
++
++const mk = (id: string, label: string, parentId: string | null, extra: object = {}) =>
++  m.prisma.node.create({ data: { id: `${sid}-${id}`, label, parentId: parentId && `${sid}-${parentId}`, sourceId: sid, ...extra } });
++const get = (id: string) => m.prisma.node.findUniqueOrThrow({ where: { id: `${sid}-${id}` } });
++const alive = () => m.prisma.node.findMany({ where: { sourceId: sid, deletedAt: null }, select: { id: true } });
++
++test("placement: positions every node once, then only the new ones (FR-15)", opts, async () => {
++  await mk("r", "Root", null);
++  await mk("a", "A", "r");
++  await mk("b", "B", "r");
++  assert.equal(await m.P.persistPlacements(sid), 3);
++  const before = await Promise.all(["r", "a", "b"].map(get));
++  assert.ok(before.every((n) => n.x != null && n.y != null));
++
++  await mk("c", "C", "r");
++  await mk("a1", "A1", "a");
++  assert.equal(await m.P.persistPlacements(sid), 2); // only the two new nodes
++  const after = await Promise.all(["r", "a", "b"].map(get));
++  for (let i = 0; i < 3; i++) assert.deepEqual([after[i].x, after[i].y], [before[i].x, before[i].y]);
++  assert.ok((await get("c")).x != null && (await get("a1")).x != null);
++  assert.equal(await m.P.persistPlacements(sid), 0); // idempotent
++});
++
++test("rename and style are logged with their old values and can be undone, newest first", opts, async () => {
++  const a = await get("a");
++  await m.H.patchNode(a.id, a, { label: "Alpha" });
++  await m.H.patchNode(a.id, { ...a, label: "Alpha" }, { color: "#34d399", icon: "⭐" });
++  // a pure position move is not a history entry
++  await m.H.patchNode(a.id, { ...a, label: "Alpha" }, { x: 5, y: 6 });
++
++  const h = await m.H.listHistory(sid);
++  assert.deepEqual(h.events.map((e) => e.type), ["NODE_STYLED", "NODE_RENAMED"]);
++  assert.equal(h.nextUndoId, h.events[0].id);
++
++  // out-of-order undo is refused
++  await assert.rejects(() => m.H.undoLatest(sid, h.events[1].id, deps), { status: 409 });
++
++  await m.H.undoLatest(sid, h.events[0].id, deps);
++  let n = await get("a");
++  assert.equal(n.color, null);
++  assert.equal(n.icon, null);
++  assert.equal(n.label, "Alpha");
++
++  await m.H.undoLatest(sid, undefined, deps);
++  n = await get("a");
++  assert.equal(n.label, "A");
++
++  const h2 = await m.H.listHistory(sid);
++  assert.ok(h2.events.every((e) => e.undoneAt));
++  assert.equal(h2.nextUndoId, null);
++  await assert.rejects(() => m.H.undoLatest(sid, undefined, deps), { status: 404 });
++});
++
++test("delete is soft, hides the whole subtree, and undo restores it in place (FR-12)", opts, async () => {
++  const posBefore = await get("a1");
++  const ids = await m.H.softDeleteSubtree(sid, `${sid}-a`, "A");
++  assert.deepEqual(ids.sort(), [`${sid}-a`, `${sid}-a1`].sort());
++  assert.ok(!(await alive()).some((n) => ids.includes(n.id)));
++  assert.equal(await m.prisma.node.count({ where: { sourceId: sid } }), 5); // rows are still there
++
++  const r = await m.H.undoLatest(sid, undefined, deps);
++  assert.equal(r.restored, 2);
++  assert.ok((await alive()).some((n) => n.id === `${sid}-a1`));
++  const posAfter = await get("a1");
++  assert.deepEqual([posAfter.x, posAfter.y], [posBefore.x, posBefore.y]); // back where it was
++});
++
++test("undoing a merge splits the concept back out and moves its grafted children (FR-12)", opts, async () => {
++  const target = await mk("t", "Neural networks", "r", { mentions: 2 });
++  const ev = await m.prisma.graphEvent.create({
++    data: {
++      type: "NODE_MERGED", sourceId: sid,
++      payload: { nodeId: target.id, label: "Neural nets", mergedInto: "Neural networks", sim: 0.97, parentId: `${sid}-r`, sourceId: sid },
++    },
++  });
++  const kid = await mk("t1", "Backprop", "t"); // grafted under the target by that merge
++  await mk("t2", "Chain rule", "t1");
++  await m.prisma.graphEvent.create({
++    data: { type: "NODE_CREATED", sourceId: sid, payload: { nodeId: kid.id, label: "Backprop", parentId: target.id, sourceId: sid, viaMerge: ev.id } },
++  });
++  await m.P.persistPlacements(sid);
++
++  await m.H.undoLatest(sid, ev.id, deps);
++
++  const t = await get("t");
++  assert.equal(t.mentions, 1);
++  const split = await m.prisma.node.findFirstOrThrow({ where: { sourceId: sid, label: "Neural nets", deletedAt: null } });
++  assert.equal(split.parentId, `${sid}-r`);
++  assert.equal(split.mentions, 1);
++  assert.equal((await get("t1")).parentId, split.id);
++  assert.equal((await get("t2")).parentId, kid.id);
++  // re-placed under the new concept, not left floating where they were under the old one
++  for (const id of ["t1", "t2"]) assert.ok((await get(id)).x != null);
++  assert.ok(split.x != null);
++  assert.equal((await get("t1")).y, split.y! + 134); // one row below the new concept
++  assert.equal((await get("t2")).y, split.y! + 2 * 134);
++  const cite = await m.prisma.citation.count({ where: { nodeId: split.id } });
++  assert.equal(cite, 1);
++});
++
++test("legacy events without undo data are shown but skipped, and undo is blocked mid-extraction", opts, async () => {
++  const legacy = await m.prisma.graphEvent.create({
++    data: { type: "NODE_STYLED", sourceId: sid, payload: { nodeId: `${sid}-b`, color: "#fb7185", sourceId: sid } }, // no `from`
++  });
++  const h = await m.H.listHistory(sid);
++  const item = h.events.find((e) => e.id === legacy.id)!;
++  assert.equal(item.undoable, false);
++  assert.notEqual(h.nextUndoId, legacy.id);
++
++  await m.prisma.source.update({ where: { id: sid }, data: { status: "PROCESSING" } });
++  await assert.rejects(() => m.H.undoLatest(sid, undefined, deps), { status: 409 });
++  await m.prisma.source.update({ where: { id: sid }, data: { status: "DONE" } });
++});
++
++test("reset layout re-lays the whole tree out and stores it", opts, async () => {
++  await m.prisma.node.update({ where: { id: `${sid}-b` }, data: { x: 9999, y: 9999 } });
++  const count = await m.P.relayoutAll(sid);
++  assert.ok(count >= 5);
++  const b = await get("b");
++  assert.notEqual(b.x, 9999);
++  assert.ok((await m.prisma.node.count({ where: { sourceId: sid, deletedAt: null, x: null } })) === 0);
++});
+diff --git a/scripts/layout.test.ts b/scripts/layout.test.ts
+new file mode 100644
+index 0000000..353c6e0
+--- /dev/null
++++ b/scripts/layout.test.ts
+@@ -0,0 +1,90 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { layoutIncremental, layoutMindMap, placeFresh, NODE_W, NODE_H, type CNode } from "../src/lib/layout";
++
++const n = (id: string, parentId: string | null, x?: number, y?: number): CNode => ({
++  id, label: id, parentId, mentions: 1, x: x ?? null, y: y ?? null,
++});
++
++// two boxes overlap if they are closer than a node's size on both axes
++const overlaps = (a: { x: number; y: number }, b: { x: number; y: number }) =>
++  Math.abs(a.x - b.x) < NODE_W && Math.abs(a.y - b.y) < NODE_H;
++
++function anyOverlap(ps: { id: string; x: number; y: number }[]) {
++  for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) if (overlaps(ps[i], ps[j])) return [ps[i].id, ps[j].id];
++  return null;
++}
++
++// FR-15 ---------------------------------------------------------------------
++
++test("first layout (nothing positioned) is the full tidy-tree layout", () => {
++  const nodes = [n("r", null), n("a", "r"), n("b", "r")];
++  const fill = placeFresh("T", nodes);
++  assert.equal(fill.size, 3);
++  const full = layoutMindMap("T", nodes);
++  for (const p of full) assert.deepEqual(fill.get(p.id), { x: p.x, y: p.y });
++});
++
++test("nothing to place when every node already has a position", () => {
++  const nodes = [n("r", null, 0, 0), n("a", "r", -300, 134)];
++  assert.equal(placeFresh("T", nodes).size, 0);
++});
++
++test("existing nodes never move when new ones are grafted on", () => {
++  const before = layoutMindMap("T", [n("r", null), n("a", "r"), n("b", "r")]);
++  const stored = before.map((p) => n(p.id, p.parentId === "__center__" ? null : p.parentId, p.x, p.y));
++  // a new subtree arrives: c under r, c1 under c, a1 under a
++  const grown = [...stored, n("c", "r"), n("c1", "c"), n("a1", "a")];
++  const after = layoutIncremental("T", grown);
++  for (const s of stored) {
++    const p = after.find((x) => x.id === s.id)!;
++    assert.equal(p.x, s.x, `${s.id} x moved`);
++    assert.equal(p.y, s.y, `${s.id} y moved`);
++  }
++  assert.equal(after.length, 6);
++  assert.equal(anyOverlap(after), null);
++});
++
++test("a new child is placed one row below its parent", () => {
++  const nodes = [n("r", null, 0, 0), n("a", "r", 0, 134), n("a1", "a")];
++  const p = placeFresh("T", nodes).get("a1")!;
++  assert.equal(p.y, 134 + (NODE_H + 70));
++  assert.equal(p.x, 0); // first child sits directly under its parent
++});
++
++test("new siblings go to the right of existing ones and never overlap", () => {
++  const nodes = [n("r", null, 0, 0), n("a", "r", 0, 134), n("b", "r", 256, 134), n("c", "r"), n("d", "r"), n("e", "r")];
++  const fill = placeFresh("T", nodes);
++  const xs = ["c", "d", "e"].map((id) => fill.get(id)!.x);
++  assert.deepEqual(xs, [512, 768, 1024]);
++  const all = [...nodes.filter((x) => x.x != null).map((x) => ({ id: x.id, x: x.x!, y: x.y! })), ...[...fill].map(([id, p]) => ({ id, ...p }))];
++  assert.equal(anyOverlap(all), null);
++});
++
++test("a new node skips slots occupied by something the user dragged there", () => {
++  const nodes = [n("r", null, 0, 0), n("a", "r", 0, 134), n("blocker", "r", 256, 134), n("b", "r")];
++  const p = placeFresh("T", nodes).get("b")!;
++  assert.equal(overlaps(p, { x: 0, y: 134 }), false);
++  assert.equal(overlaps(p, { x: 256, y: 134 }), false);
++});
++
++test("a new node under a new parent lands below it", () => {
++  const nodes = [n("r", null, 0, 0), n("x", "r"), n("x1", "x")];
++  const fill = placeFresh("T", nodes);
++  assert.equal(fill.get("x1")!.y, fill.get("x")!.y + (NODE_H + 70));
++});
++
++test("a new top-level concept goes beside the existing roots", () => {
++  const nodes = [n("r", null, 0, 0), n("r2", null)];
++  const p = placeFresh("T", nodes).get("r2")!;
++  assert.equal(p.y, 0);
++  assert.ok(p.x >= 256);
++});
++
++test("layoutIncremental keeps saved positions even for a synthetic multi-root centre", () => {
++  const nodes = [n("r", null, 10, 20), n("r2", null, 400, 20), n("k", "r")];
++  const out = layoutIncremental("T", nodes);
++  assert.deepEqual(out.filter((p) => p.id === "r").map((p) => [p.x, p.y])[0], [10, 20]);
++  assert.deepEqual(out.filter((p) => p.id === "r2").map((p) => [p.x, p.y])[0], [400, 20]);
++  assert.ok(out.some((p) => p.id === "__center__"));
++});
+diff --git a/src/app/api/canvases/[id]/history/route.ts b/src/app/api/canvases/[id]/history/route.ts
+new file mode 100644
+index 0000000..f8f843d
+--- /dev/null
++++ b/src/app/api/canvases/[id]/history/route.ts
+@@ -0,0 +1,15 @@
++import { NextResponse } from "next/server";
++import { prisma } from "@/lib/db";
++import { getUserId } from "@/lib/session";
++import { listHistory } from "@/lib/history";
++
++export async function GET(_: Request, { params }: { params: Promise<{ id: string }> }) {
++  const userId = await getUserId();
++  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
++  const { id } = await params;
++
++  const owns = await prisma.source.findFirst({ where: { id, userId }, select: { id: true } });
++  if (!owns) return NextResponse.json({ error: "Not found" }, { status: 404 });
++
++  return NextResponse.json(await listHistory(id));
++}
+diff --git a/src/app/api/canvases/[id]/history/undo/route.ts b/src/app/api/canvases/[id]/history/undo/route.ts
+new file mode 100644
+index 0000000..8f7eef4
+--- /dev/null
++++ b/src/app/api/canvases/[id]/history/undo/route.ts
+@@ -0,0 +1,27 @@
++import { NextResponse } from "next/server";
++import { z } from "zod";
++import { prisma } from "@/lib/db";
++import { getUserId } from "@/lib/session";
++import { HistoryError, undoLatest } from "@/lib/history";
++
++const Body = z.object({ eventId: z.string().min(1).max(64).optional() });
++
++export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
++  const userId = await getUserId();
++  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
++  const { id } = await params;
++
++  const owns = await prisma.source.findFirst({ where: { id, userId }, select: { id: true } });
++  if (!owns) return NextResponse.json({ error: "Not found" }, { status: 404 });
++
++  const parsed = Body.safeParse(await req.json().catch(() => ({})));
++  if (!parsed.success) return NextResponse.json({ error: "Invalid input" }, { status: 400 });
++
++  try {
++    return NextResponse.json({ ok: true, ...(await undoLatest(id, parsed.data.eventId)) });
++  } catch (e) {
++    if (e instanceof HistoryError) return NextResponse.json({ error: e.message }, { status: e.status });
++    console.error("[history] undo failed", e);
++    return NextResponse.json({ error: "Could not undo that change" }, { status: 500 });
++  }
++}
+diff --git a/src/app/api/canvases/[id]/layout/route.ts b/src/app/api/canvases/[id]/layout/route.ts
+index c340b69..8572396 100644
+--- a/src/app/api/canvases/[id]/layout/route.ts
++++ b/src/app/api/canvases/[id]/layout/route.ts
+@@ -1,6 +1,7 @@
+ import { NextResponse } from "next/server";
+ import { prisma } from "@/lib/db";
+ import { getUserId } from "@/lib/session";
++import { relayoutAll } from "@/lib/placement";
+ 
+ export async function DELETE(_: Request, { params }: { params: Promise<{ id: string }> }) {
+   const userId = await getUserId();
+@@ -10,6 +11,7 @@ export async function DELETE(_: Request, { params }: { params: Promise<{ id: str
+   const owns = await prisma.source.findFirst({ where: { id, userId }, select: { id: true } });
+   if (!owns) return NextResponse.json({ error: "Not found" }, { status: 404 });
+ 
+-  const r = await prisma.node.updateMany({ where: { sourceId: id }, data: { x: null, y: null } });
+-  return NextResponse.json({ ok: true, count: r.count });
++  // FR-15: a reset is the one case where everything moves: lay the whole tree out again and store it
++  const count = await relayoutAll(id);
++  return NextResponse.json({ ok: true, count });
+ }
+diff --git a/src/app/api/canvases/[id]/route.ts b/src/app/api/canvases/[id]/route.ts
+index 9e3b137..f851bf7 100644
+--- a/src/app/api/canvases/[id]/route.ts
++++ b/src/app/api/canvases/[id]/route.ts
+@@ -17,6 +17,7 @@ export async function GET(_: Request, { params }: Ctx) {
+       status: true,
+       createdAt: true,
+       nodes: {
++        where: { deletedAt: null },
+         select: { id: true, label: true, parentId: true, mentions: true, x: true, y: true, color: true, icon: true },
+         orderBy: { createdAt: "asc" },
+       },
+diff --git a/src/app/api/canvases/[id]/search/route.ts b/src/app/api/canvases/[id]/search/route.ts
+index d316b94..e9596d1 100644
+--- a/src/app/api/canvases/[id]/search/route.ts
++++ b/src/app/api/canvases/[id]/search/route.ts
+@@ -26,7 +26,7 @@ if (!owns) return NextResponse.json({ error: "Not found" }, { status: 404 });
+   const rows = await prisma.$queryRaw<{ id: string; label: string; sim: number }[]>`
+     SELECT id, label, 1 - (embedding <=> ${lit}::vector) AS sim
+     FROM "Node"
+-    WHERE "sourceId" = ${id} AND embedding IS NOT NULL
++    WHERE "sourceId" = ${id} AND "deletedAt" IS NULL AND embedding IS NOT NULL
+     ORDER BY embedding <=> ${lit}::vector
+     LIMIT 8`;
+   if (rows.length === 0) return NextResponse.json({ matches: [], pathIds: [] });
+@@ -39,7 +39,7 @@ if (!owns) return NextResponse.json({ error: "Not found" }, { status: 404 });
+     .map((r) => ({ id: r.id, label: r.label, sim: Number(r.sim) }));
+ 
+   // the relevant subgraph: matches + their ancestors + their direct children
+-  const all = await prisma.node.findMany({ where: { sourceId: id }, select: { id: true, parentId: true } });
++  const all = await prisma.node.findMany({ where: { sourceId: id, deletedAt: null }, select: { id: true, parentId: true } });
+   const parentOf = new Map(all.map((n) => [n.id, n.parentId]));
+   const matchIds = new Set(matches.map((m) => m.id));
+   const path = new Set<string>();
+diff --git a/src/app/api/canvases/route.ts b/src/app/api/canvases/route.ts
+index a6b1b25..1c8e34e 100644
+--- a/src/app/api/canvases/route.ts
++++ b/src/app/api/canvases/route.ts
+@@ -14,11 +14,12 @@ export async function GET() {
+       title: true,
+       status: true,
+       createdAt: true,
+-      _count: { select: { nodes: true } },
++      _count: { select: { nodes: { where: { deletedAt: null } } } },
+       // just the top three levels (root, its children, their children): enough to draw a real
+       // miniature of the map on the dashboard without sending every concept of every canvas
+       nodes: {
+         where: {
++          deletedAt: null,
+           OR: [{ parentId: null }, { parent: { parentId: null } }, { parent: { parent: { parentId: null } } }],
+         },
+         orderBy: { createdAt: "asc" },
+diff --git a/src/app/api/nodes/[id]/route.ts b/src/app/api/nodes/[id]/route.ts
+index 5bb9279..2e36a13 100644
+--- a/src/app/api/nodes/[id]/route.ts
++++ b/src/app/api/nodes/[id]/route.ts
+@@ -3,6 +3,7 @@ import { z } from "zod";
+ import { prisma } from "@/lib/db";
+ import { embed } from "@/lib/llm";
+ import { getUserId } from "@/lib/session";
++import { patchNode, softDeleteSubtree } from "@/lib/history";
+ 
+ type Ctx = { params: Promise<{ id: string }> };
+ 
+@@ -16,8 +17,8 @@ const Patch = z.object({
+ 
+ async function findOwned(id: string, userId: string) {
+   return prisma.node.findFirst({
+-    where: { id, source: { userId } },
+-    select: { label: true, sourceId: true },
++    where: { id, deletedAt: null, source: { userId } },
++    select: { label: true, color: true, icon: true, sourceId: true },
+   });
+ }
+ 
+@@ -33,12 +34,10 @@ export async function PATCH(req: Request, { params }: Ctx) {
+   const node = await findOwned(id, userId);
+   if (!node) return NextResponse.json({ error: "Not found" }, { status: 404 });
+ 
+-  await prisma.node.update({ where: { id }, data: { label, color, icon, x, y } });
++  // FR-12: edits are logged with their previous values (see patchNode)
++  const { renamed } = await patchNode(id, node, { label, color, icon, x, y });
+ 
+-  if (label && label !== node.label) {
+-    await prisma.graphEvent.create({
+-      data: { type: "NODE_RENAMED", payload: { nodeId: id, from: node.label, to: label, sourceId: node.sourceId } },
+-    });
++  if (renamed && label) {
+     try {
+       const vec = await embed(label);
+       const lit = `[${vec.join(",")}]`;
+@@ -47,11 +46,6 @@ export async function PATCH(req: Request, { params }: Ctx) {
+       console.error("[nodes] re-embed failed", e);
+     }
+   }
+-  if (color !== undefined || icon !== undefined) {
+-    await prisma.graphEvent.create({
+-      data: { type: "NODE_STYLED", payload: { nodeId: id, color, icon, sourceId: node.sourceId } },
+-    });
+-  }
+   return NextResponse.json({ ok: true });
+ }
+ 
+@@ -63,20 +57,7 @@ export async function DELETE(_: Request, { params }: Ctx) {
+   const node = await findOwned(id, userId);
+   if (!node) return NextResponse.json({ error: "Not found" }, { status: 404 });
+ 
+-  const all = await prisma.node.findMany({ where: { sourceId: node.sourceId }, select: { id: true, parentId: true } });
+-  const kids = new Map<string, string[]>();
+-  for (const n of all) if (n.parentId) kids.set(n.parentId, [...(kids.get(n.parentId) ?? []), n.id]);
+-  const ids: string[] = [];
+-  const stack = [id];
+-  while (stack.length) {
+-    const cur = stack.pop()!;
+-    ids.push(cur);
+-    stack.push(...(kids.get(cur) ?? []));
+-  }
+-
+-  await prisma.node.deleteMany({ where: { id: { in: ids } } });
+-  await prisma.graphEvent.create({
+-    data: { type: "NODE_DELETED", payload: { nodeId: id, label: node.label, removed: ids.length, sourceId: node.sourceId } },
+-  });
++  // FR-12: soft delete, so History can restore it
++  const ids = await softDeleteSubtree(node.sourceId, id, node.label);
+   return NextResponse.json({ ok: true, removed: ids.length });
+ }
+\ No newline at end of file
+diff --git a/src/app/canvas/[id]/page.tsx b/src/app/canvas/[id]/page.tsx
+index c708c3a..931ba20 100644
+--- a/src/app/canvas/[id]/page.tsx
++++ b/src/app/canvas/[id]/page.tsx
+@@ -13,7 +13,7 @@ import StatusPill from "@/components/StatusPill";
+ import ConfirmDialog from "@/components/ConfirmDialog";
+ import Toast from "@/components/Toast";
+ import { useToast } from "@/lib/useToast";
+-import { layoutMindMap, NODE_W, NODE_H, type CNode } from "@/lib/layout";
++import { layoutIncremental, NODE_W, NODE_H, type CNode } from "@/lib/layout";
+ 
+ const PALETTE = ["#34d399", "#22d3ee", "#a3e635", "#fbbf24", "#fb7185", "#f472b6"];
+ const ICONS = ["💡", "📌", "⭐", "🔥", "⚠️", "✅", "❓", "📚", "🔗", "🎯"];
+@@ -29,6 +29,34 @@ type Api = { id: string; title: string; status: string; createdAt: string; nodes
+ type Pending = { kind: "node" | "canvas"; title: string; message: string };
+ type Hit = { id: string; label: string; sim: number };
+ type SearchState = { q: string; matches: Hit[]; pathIds: string[] } | null;
++type HistoryEvent = {
++  id: string; type: string; createdAt: string; undoneAt: string | null; undoable: boolean;
++  payload: Record<string, unknown>;
++};
++type HistoryState = { events: HistoryEvent[]; nextUndoId: string | null };
++
++// one line per logged change, for the History panel
++function describeEvent(e: HistoryEvent): string {
++  const p = e.payload;
++  const q = (v: unknown) => `"${String(v ?? "")}"`;
++  switch (e.type) {
++    case "NODE_RENAMED":
++      return `Renamed ${q(p.from)} to ${q(p.to)}`;
++    case "NODE_STYLED": {
++      const to = (p.to ?? {}) as Record<string, unknown>;
++      const what = "color" in to && "icon" in to ? "color and icon" : "icon" in to ? "icon" : "color";
++      return p.label ? `Changed the ${what} of ${q(p.label)}` : `Changed a concept's ${what}`;
++    }
++    case "NODE_DELETED": {
++      const subs = Number(p.removed ?? 1) - 1;
++      return `Deleted ${q(p.label)}${subs > 0 ? ` and ${subs} sub-concept${subs === 1 ? "" : "s"}` : ""}`;
++    }
++    case "NODE_MERGED":
++      return `Merged ${q(p.label)} into ${q(p.mergedInto)}`;
++    default:
++      return e.type;
++  }
++}
+ 
+ function subtreeIds(nodes: CNode[], rootId: string): string[] {
+   const kids = new Map<string, string[]>();
+@@ -85,6 +113,12 @@ function CanvasInner() {
+   const { fitView } = useReactFlow();
+ 
+   const [data, setData] = useState<Api | null>(null);
++  const [reloadKey, setReloadKey] = useState(0);
++  // FR-12 history panel
++  const [historyOpen, setHistoryOpen] = useState(false);
++  const [history, setHistory] = useState<HistoryState>({ events: [], nextUndoId: null });
++  const [histRev, setHistRev] = useState(0);
++  const [undoing, setUndoing] = useState(false);
+   const [missing, setMissing] = useState(false);
+   const [selectedId, setSelectedId] = useState<string | null>(null);
+   const [draft, setDraft] = useState("");
+@@ -161,9 +195,27 @@ function CanvasInner() {
+       stop = true;
+       clearTimeout(timer);
+     };
+-  }, [id, router]);
++  }, [id, router, reloadKey]);
+ 
+-  const placed = useMemo(() => (data ? layoutMindMap(data.title, data.nodes) : []), [data]);
++  // FR-15: nodes that already have a stored position stay exactly where they are; only new ones are placed
++  const placed = useMemo(() => (data ? layoutIncremental(data.title, data.nodes) : []), [data]);
++
++  // FR-12: the change log (kept fresh after every edit, undo and finished extraction)
++  const finished = data?.status === "DONE" || data?.status === "FAILED";
++  useEffect(() => {
++    if (!finished) return;
++    let stop = false;
++    fetch(`/api/canvases/${id}/history`, { cache: "no-store" })
++      .then((r) => (r.ok ? r.json() : null))
++      .then((j: HistoryState | null) => {
++        if (j && !stop) setHistory(j);
++      })
++      .catch(() => {});
++    return () => {
++      stop = true;
++    };
++  }, [id, finished, histRev]);
++  const bumpHistory = useCallback(() => setHistRev((n) => n + 1), []);
+ 
+   // completion: banner, fit the map into view, desktop notification if the tab is hidden
+   useEffect(() => {
+@@ -280,6 +332,52 @@ function CanvasInner() {
+     [setNodes]
+   );
+ 
++  // FR-12: revert the most recent change, then reload the canvas from the server
++  const undo = useCallback(
++    async (eventId?: string) => {
++      if (undoing) return;
++      setUndoing(true);
++      try {
++        const r = await fetch(`/api/canvases/${id}/history/undo`, {
++          method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ eventId }),
++        });
++        const j = (await r.json().catch(() => ({}))) as { error?: string };
++        if (!r.ok) show(j.error ?? "Could not undo that change", "error");
++        else {
++          show("Change undone");
++          setReloadKey((n) => n + 1);
++        }
++      } catch {
++        show("Could not undo that change", "error");
++      } finally {
++        setUndoing(false);
++        bumpHistory();
++      }
++    },
++    [id, undoing, show, bumpHistory]
++  );
++
++  // Ctrl/Cmd+Z, unless the person is typing in a field (where it should undo their typing)
++  const undoRef = useRef(undo);
++  const canUndoRef = useRef(false);
++  const canUndo = !!history.nextUndoId && !!finished;
++  useEffect(() => {
++    undoRef.current = undo;
++    canUndoRef.current = canUndo;
++  }, [undo, canUndo]);
++  useEffect(() => {
++    const onKey = (e: KeyboardEvent) => {
++      if (e.key.toLowerCase() !== "z" || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
++      const t = e.target as HTMLElement | null;
++      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
++      if (!canUndoRef.current) return;
++      e.preventDefault();
++      undoRef.current();
++    };
++    window.addEventListener("keydown", onKey);
++    return () => window.removeEventListener("keydown", onKey);
++  }, []);
++
+   function focusNode(nid: string) {
+     select(nid);
+     fitView({ nodes: [{ id: nid }], duration: 500, padding: 1.2, maxZoom: 1.1 });
+@@ -305,8 +403,9 @@ function CanvasInner() {
+       setData((d) => d && { ...d, nodes: d.nodes.map((n) => (n.id === nid ? { ...n, ...patch } : n)) });
+       const r = await fetch(`/api/nodes/${nid}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(patch) });
+       if (!r.ok) flash("Could not save that change");
++      else bumpHistory();
+     },
+-    [flash]
++    [flash, bumpHistory]
+   );
+ 
+   function commitLabel() {
+@@ -334,8 +433,8 @@ function CanvasInner() {
+       title: `Delete "${selected.label}"?`,
+       message:
+         subs > 0
+-          ? `This also removes its ${subs} sub-concept${subs === 1 ? "" : "s"}. This cannot be undone.`
+-          : "This concept will be removed from the map. This cannot be undone.",
++          ? `This also removes its ${subs} sub-concept${subs === 1 ? "" : "s"}. You can bring them back from History.`
++          : "This concept will be removed from the map. You can bring it back from History.",
+     });
+   }
+ 
+@@ -361,7 +460,12 @@ function CanvasInner() {
+         const set = new Set(gone);
+         select(null);
+         setData((d) => d && { ...d, nodes: d.nodes.filter((n) => !set.has(n.id)) });
+-        show(gone.length > 1 ? `Deleted "${label}" and ${gone.length - 1} sub-concepts` : `Deleted "${label}"`);
++        show(
++          gone.length > 1 ? `Deleted "${label}" and ${gone.length - 1} sub-concepts` : `Deleted "${label}"`,
++          "success",
++          { label: "Undo", onClick: () => undo() }
++        );
++        bumpHistory();
+       } else {
+         const r = await fetch(`/api/canvases/${id}`, { method: "DELETE" });
+         if (!r.ok) throw new Error("delete failed");
+@@ -380,9 +484,10 @@ function CanvasInner() {
+   async function resetLayout() {
+     const r = await fetch(`/api/canvases/${id}/layout`, { method: "DELETE" });
+     if (!r.ok) return flash("Could not reset the layout");
+-    setData((d) => d && { ...d, nodes: d.nodes.map((n) => ({ ...n, x: null, y: null })) });
++    // the server laid the whole tree out again and stored it; load those positions
++    setReloadKey((n) => n + 1);
+     userMoved.current = false;
+-    setTimeout(() => fitView({ duration: 500, padding: 0.25 }), 150);
++    setTimeout(() => fitView({ duration: 500, padding: 0.25 }), 400);
+   }
+ 
+   if (missing) {
+@@ -471,6 +576,23 @@ function CanvasInner() {
+         )}
+ 
+         <div className="ml-auto flex items-center gap-2">
++          <button
++            onClick={() => undo()}
++            disabled={!history.nextUndoId || !finished || undoing}
++            title="Undo the last change (Ctrl/Cmd+Z)"
++            className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-300 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-40"
++          >
++            Undo
++          </button>
++          <button
++            onClick={() => setHistoryOpen((o) => !o)}
++            aria-pressed={historyOpen}
++            className={`rounded-lg border px-3 py-1.5 text-sm hover:bg-white/5 ${
++              historyOpen ? "border-emerald-400/50 text-emerald-200" : "border-white/10 text-slate-300"
++            }`}
++          >
++            History
++          </button>
+           <button
+             onClick={resetLayout}
+             className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-300 hover:bg-white/5"
+@@ -578,6 +700,52 @@ function CanvasInner() {
+         </div>
+       )}
+ 
++      {historyOpen && (
++        <aside
++          aria-label="History"
++          className="absolute left-4 top-20 z-20 flex max-h-[calc(100vh-7rem)] w-80 flex-col rounded-2xl border border-white/10 bg-[#0a100e]/90 shadow-2xl backdrop-blur-xl"
++        >
++          <div className="flex items-center justify-between px-4 pt-4">
++            <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">History</p>
++            <button onClick={() => setHistoryOpen(false)} className="px-1 text-slate-400 hover:text-white">x</button>
++          </div>
++          <p className="px-4 pt-1 text-xs text-slate-500">Changes are undone newest first. Deleted concepts can be restored.</p>
++          <ul className="mt-3 flex-1 space-y-1 overflow-y-auto px-2 pb-3">
++            {history.events.length === 0 && (
++              <li className="px-2 py-3 text-sm text-slate-400">
++                {finished ? "No changes yet." : "History appears once extraction finishes."}
++              </li>
++            )}
++            {history.events.map((e) => {
++              const next = e.id === history.nextUndoId;
++              return (
++                <li
++                  key={e.id}
++                  className={`rounded-lg px-2.5 py-2 ${next ? "bg-white/[0.06]" : ""} ${e.undoneAt ? "opacity-50" : ""}`}
++                >
++                  <p className={`text-sm text-slate-200 ${e.undoneAt ? "line-through" : ""}`}>{describeEvent(e)}</p>
++                  <div className="mt-1 flex items-center justify-between gap-2">
++                    <span className="text-[11px] text-slate-500">
++                      {new Date(e.createdAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
++                      {e.undoneAt ? " - undone" : ""}
++                    </span>
++                    {next && (
++                      <button
++                        onClick={() => undo(e.id)}
++                        disabled={undoing}
++                        className="rounded-md border border-emerald-400/40 px-2 py-0.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-400/10 disabled:opacity-50"
++                      >
++                        Undo
++                      </button>
++                    )}
++                  </div>
++                </li>
++              );
++            })}
++          </ul>
++        </aside>
++      )}
++
+       {selected && (
+         <aside className="absolute right-4 top-20 z-20 max-h-[calc(100vh-7rem)] w-72 overflow-y-auto rounded-2xl border border-white/10 bg-[#0a100e]/85 p-4 shadow-2xl backdrop-blur-xl">
+           <div className="flex items-center justify-between">
+diff --git a/src/components/Toast.tsx b/src/components/Toast.tsx
+index bc726b3..8054259 100644
+--- a/src/components/Toast.tsx
++++ b/src/components/Toast.tsx
+@@ -16,6 +16,17 @@ export default function Toast({ toast, onClose }: { toast: ToastState; onClose:
+     >
+       <span className={`h-2 w-2 rounded-full ${ok ? "bg-emerald-400" : "bg-rose-400"}`} />
+       <span>{toast.msg}</span>
++      {toast.action && (
++        <button
++          onClick={() => {
++            toast.action!.onClick();
++            onClose();
++          }}
++          className="rounded border border-current px-2 py-0.5 text-xs font-semibold hover:bg-white/10"
++        >
++          {toast.action.label}
++        </button>
++      )}
+       <button onClick={onClose} className="ml-1 text-xs opacity-70 hover:opacity-100">
+         Dismiss
+       </button>
+diff --git a/src/lib/history.ts b/src/lib/history.ts
+new file mode 100644
+index 0000000..beb01f3
+--- /dev/null
++++ b/src/lib/history.ts
+@@ -0,0 +1,256 @@
++import { Prisma } from "@prisma/client";
++import { prisma } from "./db";
++import { persistPlacements } from "./placement";
++
++// FR-12: per-canvas history with undo.
++//
++// Every structural change is a GraphEvent. Undo works like an editor's: it reverts the most recent
++// change that has not been undone yet, never one in the middle, so a revert can never collide with
++// a later edit (renaming a node that was since deleted, restoring under a parent that is gone, ...).
++
++export const UNDOABLE_TYPES = ["NODE_RENAMED", "NODE_STYLED", "NODE_DELETED", "NODE_MERGED"] as const;
++type Payload = Record<string, unknown>;
++
++const isObj = (v: unknown): v is Payload => typeof v === "object" && v !== null && !Array.isArray(v);
++const str = (v: unknown): v is string => typeof v === "string" && v.length > 0;
++
++// Older events were logged before undo existed and may not carry what is needed to revert them.
++export function isUndoable(type: string, payload: unknown): boolean {
++  if (!isObj(payload) || !str(payload.nodeId)) return false;
++  switch (type) {
++    case "NODE_RENAMED":
++      return str(payload.from);
++    case "NODE_STYLED":
++      return isObj(payload.from);
++    case "NODE_DELETED":
++      return Array.isArray(payload.ids) && payload.ids.length > 0 && payload.ids.every(str);
++    case "NODE_MERGED":
++      return str(payload.label) && "parentId" in payload; // parentId may be null (a top-level concept)
++    default:
++      return false;
++  }
++}
++
++export class HistoryError extends Error {
++  constructor(public status: number, message: string) {
++    super(message);
++  }
++}
++
++export type HistoryItem = {
++  id: string;
++  type: string;
++  payload: unknown;
++  createdAt: Date;
++  undoneAt: Date | null;
++  undoable: boolean;
++};
++
++async function latestUndoable(sourceId: string) {
++  const rows = await prisma.graphEvent.findMany({
++    where: { sourceId, undoneAt: null, type: { in: [...UNDOABLE_TYPES] } },
++    orderBy: { createdAt: "desc" },
++    take: 200,
++  });
++  return rows.find((r) => isUndoable(r.type, r.payload)) ?? null;
++}
++
++export async function listHistory(sourceId: string) {
++  const [rows, next] = await Promise.all([
++    prisma.graphEvent.findMany({
++      // NODE_CREATED is the extraction's own bookkeeping: kept for audit, too noisy for the panel
++      where: { sourceId, type: { in: [...UNDOABLE_TYPES] } },
++      orderBy: { createdAt: "desc" },
++      take: 100,
++    }),
++    latestUndoable(sourceId),
++  ]);
++  const events: HistoryItem[] = rows.map((r) => ({
++    id: r.id,
++    type: r.type,
++    payload: r.payload,
++    createdAt: r.createdAt,
++    undoneAt: r.undoneAt,
++    undoable: !r.undoneAt && isUndoable(r.type, r.payload),
++  }));
++  return { events, nextUndoId: next?.id ?? null };
++}
++
++type Deps = { embed?: (text: string) => Promise<number[]> };
++
++async function reembed(nodeId: string, label: string, deps: Deps) {
++  try {
++    const embed = deps.embed ?? (await import("./llm")).embed;
++    const lit = `[${(await embed(label)).join(",")}]`;
++    await prisma.$executeRaw`UPDATE "Node" SET embedding = ${lit}::vector WHERE id = ${nodeId}`;
++  } catch (e) {
++    console.error("[history] re-embed failed", e);
++  }
++}
++
++function subtree(rows: { id: string; parentId: string | null }[], rootIds: string[]): string[] {
++  const kids = new Map<string, string[]>();
++  for (const n of rows) if (n.parentId) kids.set(n.parentId, [...(kids.get(n.parentId) ?? []), n.id]);
++  const out: string[] = [];
++  const stack = [...rootIds];
++  while (stack.length) {
++    const cur = stack.pop()!;
++    out.push(cur);
++    stack.push(...(kids.get(cur) ?? []));
++  }
++  return out;
++}
++
++// --- changes that write history -------------------------------------------------------------
++
++type NodeState = { label: string; color: string | null; icon: string | null; sourceId: string };
++export type NodePatch = { label?: string; color?: string | null; icon?: string | null; x?: number; y?: number };
++
++// Apply an edit and log it with the previous values, so it can be put back. Position-only edits are not history.
++export async function patchNode(id: string, node: NodeState, patch: NodePatch): Promise<{ renamed: boolean }> {
++  const { label, color, icon, x, y } = patch;
++  const renamed = !!label && label !== node.label;
++  const from: Record<string, string | null> = {};
++  const to: Record<string, string | null> = {};
++  if (color !== undefined && color !== node.color) {
++    from.color = node.color;
++    to.color = color;
++  }
++  if (icon !== undefined && icon !== node.icon) {
++    from.icon = node.icon;
++    to.icon = icon;
++  }
++  const { sourceId } = node;
++  await prisma.$transaction([
++    prisma.node.update({ where: { id }, data: { label, color, icon, x, y } }),
++    ...(renamed
++      ? [prisma.graphEvent.create({ data: { type: "NODE_RENAMED", sourceId, payload: { nodeId: id, from: node.label, to: label!, sourceId } } })]
++      : []),
++    ...(Object.keys(to).length
++      ? [prisma.graphEvent.create({ data: { type: "NODE_STYLED", sourceId, payload: { nodeId: id, label: node.label, from, to, sourceId } } })]
++      : []),
++  ]);
++  return { renamed };
++}
++
++// Soft delete: the concept and everything under it get a deletedAt stamp, nothing is removed,
++// so the rows keep their positions and citations and undo can bring them straight back.
++export async function softDeleteSubtree(sourceId: string, nodeId: string, label: string): Promise<string[]> {
++  const live = await prisma.node.findMany({ where: { sourceId, deletedAt: null }, select: { id: true, parentId: true } });
++  const ids = subtree(live, [nodeId]);
++  await prisma.$transaction([
++    prisma.node.updateMany({ where: { id: { in: ids } }, data: { deletedAt: new Date() } }),
++    prisma.graphEvent.create({
++      data: { type: "NODE_DELETED", sourceId, payload: { nodeId, label, removed: ids.length, ids, sourceId } },
++    }),
++  ]);
++  return ids;
++}
++
++export type UndoResult = { type: string; eventId: string; restored?: number };
++
++export async function undoLatest(sourceId: string, eventId?: string, deps: Deps = {}): Promise<UndoResult> {
++  const source = await prisma.source.findUnique({ where: { id: sourceId }, select: { status: true } });
++  if (!source) throw new HistoryError(404, "Not found");
++  if (source.status === "PENDING" || source.status === "PROCESSING") {
++    throw new HistoryError(409, "Wait for extraction to finish before undoing.");
++  }
++
++  const ev = await latestUndoable(sourceId);
++  if (!ev) throw new HistoryError(404, "Nothing to undo.");
++  if (eventId && eventId !== ev.id) throw new HistoryError(409, "Only the most recent change can be undone.");
++  const p = ev.payload as Payload;
++  const nodeId = p.nodeId as string;
++
++  // for a merge, the new concept's embedding is computed up front so the transaction stays short
++  let mergedVec: string | null = null;
++  if (ev.type === "NODE_MERGED") {
++    try {
++      const embed = deps.embed ?? (await import("./llm")).embed;
++      mergedVec = `[${(await embed(p.label as string)).join(",")}]`;
++    } catch (e) {
++      console.error("[history] embedding for un-merged concept failed", e);
++    }
++  }
++
++  let restored: number | undefined;
++  let renamedTo: string | null = null;
++  let needsPlacement = false;
++
++  await prisma.$transaction(async (tx) => {
++    // claim the event first: two quick undo clicks cannot both revert it
++    const claim = await tx.graphEvent.updateMany({ where: { id: ev.id, undoneAt: null }, data: { undoneAt: new Date() } });
++    if (claim.count === 0) throw new HistoryError(409, "That change was already undone.");
++
++    const alive = (id: string) => tx.node.findFirst({ where: { id, sourceId, deletedAt: null } });
++
++    switch (ev.type) {
++      case "NODE_RENAMED": {
++        if (!(await alive(nodeId))) throw new HistoryError(409, "That concept no longer exists.");
++        renamedTo = p.from as string;
++        await tx.node.update({ where: { id: nodeId }, data: { label: renamedTo } });
++        break;
++      }
++      case "NODE_STYLED": {
++        if (!(await alive(nodeId))) throw new HistoryError(409, "That concept no longer exists.");
++        const from = p.from as Payload;
++        const data: Prisma.NodeUpdateInput = {};
++        if ("color" in from) data.color = (from.color as string | null) ?? null;
++        if ("icon" in from) data.icon = (from.icon as string | null) ?? null;
++        await tx.node.update({ where: { id: nodeId }, data });
++        break;
++      }
++      case "NODE_DELETED": {
++        const r = await tx.node.updateMany({
++          where: { id: { in: p.ids as string[] }, sourceId, deletedAt: { not: null } },
++          data: { deletedAt: null },
++        });
++        restored = r.count;
++        needsPlacement = true; // a reset-layout while it was deleted may have cleared its position
++        break;
++      }
++      case "NODE_MERGED": {
++        const target = await tx.node.findFirst({ where: { id: nodeId, sourceId, deletedAt: null } });
++        if (!target) throw new HistoryError(409, "The concept this was merged into no longer exists.");
++
++        // where the incoming concept would have gone; fall back to the merge target's own parent
++        let parentId: string | null = null;
++        if (str(p.parentId)) parentId = (await alive(p.parentId))?.id ?? target.parentId;
++
++        const created = await tx.node.create({
++          data: { label: p.label as string, parentId, sourceId, mentions: 1 },
++        });
++        if (mergedVec) await tx.$executeRaw`UPDATE "Node" SET embedding = ${mergedVec}::vector WHERE id = ${created.id}`;
++        await tx.citation.create({ data: { nodeId: created.id, sourceId } });
++        await tx.node.update({ where: { id: nodeId }, data: { mentions: Math.max(1, target.mentions - 1) } });
++
++        // children that were grafted under the merge target by this same merge move to the new concept
++        const made = await tx.graphEvent.findMany({
++          where: { sourceId, type: "NODE_CREATED", payload: { path: ["viaMerge"], equals: ev.id } },
++          select: { payload: true },
++        });
++        const candidateIds = made.map((m) => (m.payload as Payload).nodeId).filter(str);
++        if (candidateIds.length) {
++          const live = await tx.node.findMany({ where: { sourceId, deletedAt: null }, select: { id: true, parentId: true } });
++          const direct = live.filter((n) => candidateIds.includes(n.id) && n.parentId === nodeId).map((n) => n.id);
++          if (direct.length) {
++            await tx.node.updateMany({ where: { id: { in: direct } }, data: { parentId: created.id } });
++            // their old positions were relative to the merge target: clear them so they are placed under the new concept
++            await tx.node.updateMany({ where: { id: { in: subtree(live, direct) } }, data: { x: null, y: null } });
++          }
++        }
++        await tx.graphEvent.create({
++          data: { type: "NODE_CREATED", sourceId, payload: { nodeId: created.id, label: created.label, parentId, sourceId, viaUndo: ev.id } },
++        });
++        needsPlacement = true;
++        break;
++      }
++      default:
++        throw new HistoryError(400, "This change cannot be undone.");
++    }
++  });
++
++  if (renamedTo) await reembed(nodeId, renamedTo, deps);
++  if (needsPlacement) await persistPlacements(sourceId);
++  return { type: ev.type, eventId: ev.id, restored };
++}
+diff --git a/src/lib/layout.ts b/src/lib/layout.ts
+index 14ffe20..dae5225 100644
+--- a/src/lib/layout.ts
++++ b/src/lib/layout.ts
+@@ -114,3 +114,89 @@ export function layoutMindMap(title: string, nodes: CNode[]): Placed[] {
+   }
+   return out;
+ }
++
++// ---------------------------------------------------------------------------
++// FR-15: incremental re-layout
++//
++// A node that already has a stored position is never touched. Only nodes with no
++// position (new ones) are placed: under their parent, in the first free slot to
++// the right of whatever is already there. The first extraction, when nothing is
++// positioned yet, falls back to the full tidy-tree layout above.
++// ---------------------------------------------------------------------------
++
++export type Pos = { x: number; y: number };
++
++const hasPos = (n: CNode) => n.x != null && n.y != null;
++const COLLIDE_X = NODE_W + 24; // centres closer than this on the same row overlap
++const COLLIDE_Y = NODE_H + 24;
++
++export function placeFresh(title: string, nodes: CNode[]): Map<string, Pos> {
++  const out = new Map<string, Pos>();
++  const fresh = nodes.filter((n) => !hasPos(n));
++  if (fresh.length === 0) return out;
++
++  const pinned = nodes.filter(hasPos);
++  if (pinned.length === 0) {
++    // nothing to preserve: lay the whole tree out
++    for (const p of layoutMindMap(title, nodes)) if (p.id !== CENTER_ID) out.set(p.id, { x: p.x, y: p.y });
++    return out;
++  }
++
++  const byId = new Map(nodes.map((n) => [n.id, n]));
++  const depthOf = (n: CNode): number => {
++    let d = 0;
++    let cur: CNode | undefined = n;
++    const seen = new Set<string>();
++    while (cur?.parentId && byId.has(cur.parentId) && !seen.has(cur.id)) {
++      seen.add(cur.id);
++      cur = byId.get(cur.parentId);
++      d++;
++    }
++    return d;
++  };
++
++  // everything already on the canvas, as occupied rectangles (top-left origin, like the stored x/y)
++  const taken: Pos[] = pinned.map((n) => ({ x: n.x as number, y: n.y as number }));
++  const posOf = (id: string): Pos | undefined => {
++    const n = byId.get(id);
++    return n && hasPos(n) ? { x: n.x as number, y: n.y as number } : out.get(id);
++  };
++  const free = (x: number, y: number) => !taken.some((t) => Math.abs(t.x - x) < COLLIDE_X && Math.abs(t.y - y) < COLLIDE_Y);
++
++  // parents before children, so a new child can hang under a new parent placed a moment ago
++  const order = fresh.map((n) => ({ n, d: depthOf(n) })).sort((a, b) => a.d - b.d);
++  const rootYs = pinned.filter((n) => !n.parentId || !byId.has(n.parentId)).map((n) => n.y as number);
++
++  for (const { n } of order) {
++    const parent = n.parentId ? posOf(n.parentId) : undefined;
++    let x: number;
++    let y: number;
++    if (parent) {
++      y = parent.y + ROW;
++      const sibs = nodes
++        .filter((s) => s.parentId === n.parentId && s.id !== n.id)
++        .map((s) => posOf(s.id))
++        .filter((p): p is Pos => !!p);
++      // directly below the parent if it has no children yet, otherwise right after its last child
++      x = sibs.length ? Math.max(...sibs.map((s) => s.x)) + SLOT : parent.x;
++    } else {
++      y = rootYs.length ? rootYs.reduce((a, b) => a + b, 0) / rootYs.length : 0;
++      const row = taken.filter((t) => Math.abs(t.y - y) < COLLIDE_Y).map((t) => t.x);
++      x = row.length ? Math.max(...row) + SLOT : 0;
++    }
++    while (!free(x, y)) x += SLOT;
++    const p = { x, y };
++    out.set(n.id, p);
++    taken.push(p);
++  }
++  return out;
++}
++
++// Same shape as layoutMindMap, but positions are filled in incrementally.
++export function layoutIncremental(title: string, nodes: CNode[]): Placed[] {
++  const fill = placeFresh(title, nodes);
++  return layoutMindMap(
++    title,
++    nodes.map((n) => (fill.has(n.id) ? { ...n, ...fill.get(n.id)! } : n))
++  );
++}
+diff --git a/src/lib/placement.ts b/src/lib/placement.ts
+new file mode 100644
+index 0000000..f1e5143
+--- /dev/null
++++ b/src/lib/placement.ts
+@@ -0,0 +1,27 @@
++import { prisma } from "./db";
++import { placeFresh } from "./layout";
++
++// FR-15: give every live node that has no stored position one, without moving any node that has.
++// Called by the worker after each chunk, so the canvas grows in place while extraction runs.
++export async function persistPlacements(sourceId: string): Promise<number> {
++  const source = await prisma.source.findUnique({ where: { id: sourceId }, select: { title: true } });
++  if (!source) return 0;
++  const nodes = await prisma.node.findMany({
++    where: { sourceId, deletedAt: null },
++    select: { id: true, label: true, parentId: true, mentions: true, x: true, y: true },
++    orderBy: { createdAt: "asc" },
++  });
++  const fill = placeFresh(source.title, nodes);
++  if (fill.size === 0) return 0;
++  // `x: null` in the filter keeps this from overwriting a position the user set meanwhile
++  await prisma.$transaction(
++    [...fill].map(([id, p]) => prisma.node.updateMany({ where: { id, x: null }, data: { x: p.x, y: p.y } }))
++  );
++  return fill.size;
++}
++
++// "Reset layout": forget every stored position, then lay the whole tree out again and store it.
++export async function relayoutAll(sourceId: string): Promise<number> {
++  await prisma.node.updateMany({ where: { sourceId }, data: { x: null, y: null } });
++  return persistPlacements(sourceId);
++}
+diff --git a/src/lib/useToast.ts b/src/lib/useToast.ts
+index 060cf6f..4b1cc64 100644
+--- a/src/lib/useToast.ts
++++ b/src/lib/useToast.ts
+@@ -2,16 +2,18 @@
+ 
+ import { useCallback, useRef, useState } from "react";
+ 
+-export type ToastState = { msg: string; kind: "success" | "error" } | null;
++export type ToastAction = { label: string; onClick: () => void };
++export type ToastState = { msg: string; kind: "success" | "error"; action?: ToastAction } | null;
+ 
+ export function useToast() {
+   const [toast, setToast] = useState<ToastState>(null);
+   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+ 
+-  const show = useCallback((msg: string, kind: "success" | "error" = "success") => {
++  const show = useCallback((msg: string, kind: "success" | "error" = "success", action?: ToastAction) => {
+     clearTimeout(timer.current);
+-    setToast({ msg, kind });
+-    timer.current = setTimeout(() => setToast(null), 4000);
++    setToast({ msg, kind, action });
++    // leave a bit longer to click when there is an action attached
++    timer.current = setTimeout(() => setToast(null), action ? 8000 : 4000);
+   }, []);
+ 
+   const hide = useCallback(() => {
+diff --git a/src/worker/index.ts b/src/worker/index.ts
+index e562a8d..e3a8781 100644
+--- a/src/worker/index.ts
++++ b/src/worker/index.ts
+@@ -6,6 +6,7 @@ import { connection } from "../lib/queue";
+ import { chunkText, chunkSemantic } from "../lib/chunk";
+ import { extractTree, embed, embedMany, type Tree } from "../lib/llm";
+ import { Prisma } from "@prisma/client";
++import { persistPlacements } from "../lib/placement";
+ 
+ 
+ const THRESHOLD = Number(process.env.MERGE_THRESHOLD ?? 0.95);
+@@ -15,7 +16,7 @@ async function findSimilar(vec: number[], sourceId: string, exclude: string[]) {
+   const rows = await prisma.$queryRaw<{ id: string; label: string; sim: number }[]>`
+     SELECT id, label, 1 - (embedding <=> ${lit}::vector) AS sim
+     FROM "Node"
+-    WHERE "sourceId" = ${sourceId} AND embedding IS NOT NULL ${notIn}
++    WHERE "sourceId" = ${sourceId} AND "deletedAt" IS NULL AND embedding IS NOT NULL ${notIn}
+     ORDER BY embedding <=> ${lit}::vector
+     LIMIT 1`;
+   return rows[0];
+@@ -25,7 +26,8 @@ async function graft(
+   tree: Tree,
+   parentId: string | null,
+   sourceId: string,
+-  ancestors: string[] = []
++  ancestors: string[] = [],
++  viaMerge?: string // id of the NODE_MERGED event whose target this node is being grafted under
+ ) {
+   const vec = await embed(tree.label);
+   const hit = await findSimilar(vec, sourceId, ancestors);
+@@ -33,20 +35,32 @@ async function graft(
+     `[match] "${tree.label}" ~ "${hit?.label ?? "-"}" sim=${hit ? Number(hit.sim).toFixed(3) : "-"}`
+   );
+   let nodeId: string;
++  let mergeEventId: string | undefined;
+ 
+   if (hit && Number(hit.sim) >= THRESHOLD) {
+     nodeId = hit.id;
+     await prisma.node.update({ where: { id: nodeId }, data: { mentions: { increment: 1 } } });
+-    await prisma.graphEvent.create({
+-      data: { type: "NODE_MERGED", payload: { nodeId, label: tree.label, mergedInto: hit.label, sim: Number(hit.sim), sourceId } },
++    // parentId is where the incoming concept would have gone; History needs it to split the merge back apart
++    const ev = await prisma.graphEvent.create({
++      data: {
++        type: "NODE_MERGED",
++        sourceId,
++        payload: { nodeId, label: tree.label, mergedInto: hit.label, sim: Number(hit.sim), parentId, sourceId },
++      },
+     });
++    mergeEventId = ev.id;
+   } else {
+     const node = await prisma.node.create({ data: { label: tree.label, parentId, sourceId } });
+     const lit = `[${vec.join(",")}]`;
+     await prisma.$executeRaw`UPDATE "Node" SET embedding = ${lit}::vector WHERE id = ${node.id}`;
+     nodeId = node.id;
+     await prisma.graphEvent.create({
+-      data: { type: "NODE_CREATED", payload: { nodeId, label: tree.label, parentId, sourceId } },
++      data: {
++        type: "NODE_CREATED",
++        sourceId,
++        // viaMerge ties this node to the merge it hangs under, so undoing that merge can move it along
++        payload: { nodeId, label: tree.label, parentId, sourceId, ...(viaMerge ? { viaMerge } : {}) },
++      },
+     });
+   }
+ 
+@@ -57,7 +71,7 @@ async function graft(
+   });
+ 
+   for (const child of tree.children) {
+-    await graft(child, nodeId, sourceId, [...ancestors, nodeId]);
++    await graft(child, nodeId, sourceId, [...ancestors, nodeId], mergeEventId);
+   }
+ }
+ 
+@@ -91,6 +105,13 @@ const worker = new Worker(
+         throw e;
+       }
+       await graft(tree, null, sourceId);
++      // FR-15: place only what this chunk added; nodes already on the canvas keep their positions
++      try {
++        await persistPlacements(sourceId);
++      } catch (e) {
++        // layout is cosmetic: never fail (and re-run) an extraction because of it; the client lays out unplaced nodes itself
++        console.error("[worker] placement failed:", e instanceof Error ? e.message : e);
++      }
+     }
+ 
+     await prisma.source.update({ where: { id: sourceId }, data: { status: "DONE" } });
+-- 
+2.43.0
+
