@@ -10,7 +10,11 @@
   "lint": "eslint",
   "postinstall": "prisma skills sync || exit 0",
   "worker": "tsx src/worker/index.ts",
-  "test": "tsx --test scripts/*.test.ts"
+  "test": "tsx --test scripts/*.test.ts",
+  "measure:latency": "tsx scripts/latency.ts",
+"measure:seed": "tsx scripts/seed-large.ts",
+"measure:export": "tsx scripts/export-review.ts",
+"measure:score": "tsx scripts/score-review.ts"
 },
   "dependencies": {
     "@google/genai": "^3.8.0",
