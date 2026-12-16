@@ -3,7 +3,8 @@ import type { Metadata } from "next";
 import LandingNav from "@/components/LandingNav";
 import Logo from "@/components/Logo";
 import InteractiveMap from "@/components/InteractiveMap";
-import { FaqArt, NetArt, StepArt } from "@/components/Illustrations";
+import { FaqArt, NetArt } from "@/components/Illustrations";
+import HowItWorks from "@/components/HowItWorks";
 import UseCaseCard from "@/components/UseCaseCard";
 
 export const metadata: Metadata = {
@@ -110,24 +111,11 @@ export default function Landing() {
       {/* how it works */}
       <section id="how" className={`relative scroll-mt-16 ${rule}`}>
         <Cast />
-        <div className="relative mx-auto grid max-w-6xl gap-10 px-6 py-24 md:grid-cols-[1fr_2.2fr]">
-          <div>
-            <h2 className="text-3xl font-medium leading-tight tracking-tight text-white sm:text-4xl">From a wall of text to a map.</h2>
-            <p className={`mt-4 max-w-xs ${muted}`}>Three steps, and nothing to set up first.</p>
-          </div>
-          <ol>
-            {STEPS.map((s, i) => (
-              <li key={s.n} className={`grid grid-cols-[3rem_1fr] items-center gap-x-4 gap-y-5 py-7 first:pt-0 sm:grid-cols-[3rem_1fr_11rem] ${rule} first:border-t-0`}>
-                <span className="font-code self-start pt-1 text-sm text-emerald-300">{s.n}</span>
-                <div>
-                  <h3 className="text-xl font-medium text-white">{s.title}</h3>
-                  <p className={`mt-2 max-w-lg leading-relaxed ${muted}`}>{s.body}</p>
-                </div>
-                <StepArt n={(i + 1) as 1 | 2 | 3} className="col-start-2 w-44 sm:col-start-3" />
-              </li>
-            ))}
-          </ol>
-        </div>
+        <HowItWorks
+          steps={STEPS}
+          heading="From a wall of text to a map."
+          sub="Three steps, and nothing to set up first."
+        />
       </section>
 
       {/* under the hood */}
