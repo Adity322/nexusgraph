@@ -9,7 +9,7 @@
 ## Features
 
 **Ingestion**
-- Paste text, or upload `.txt`, `.md`, `.pdf` or `.docx` files (up to 10 MB; the first 40,000 characters are used)
+- Paste text, or upload `.txt`, `.md`, `.pdf` or `.docx` files (up to 5 MB; the first 40,000 characters are used)
 - Semantic chunking: long text is split where the meaning changes, not at fixed lengths
 - Background processing with a queue: 3 retries with exponential backoff, so temporary LLM errors (429/503) recover on their own
 

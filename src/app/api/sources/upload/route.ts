@@ -15,7 +15,7 @@ if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 }
   const title = String(form?.get("title") ?? "").trim();
 
   if (!(file instanceof File)) return NextResponse.json({ error: "No file uploaded" }, { status: 400 });
-  if (file.size > MAX_FILE_BYTES) return NextResponse.json({ error: "File is larger than 10 MB" }, { status: 413 });
+  if (file.size > MAX_FILE_BYTES) return NextResponse.json({ error: "File is larger than 5 MB" }, { status: 413 });
 
   const name = file.name.toLowerCase();
   const buf = Buffer.from(await file.arrayBuffer());

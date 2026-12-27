@@ -259,7 +259,7 @@ export default function Home() {
     if (!f) return;
     setError("");
     if (!/\.(pdf|docx|txt|md)$/i.test(f.name)) return setError("Unsupported file type. Use PDF, DOCX, TXT or MD.");
-    if (f.size > MAX_FILE_BYTES) return setError("File is larger than 10 MB");
+    if (f.size > MAX_FILE_BYTES) return setError("File is larger than 5 MB");
     setFile(f);
     setFileChars(null);
     if (!title) setTitle(f.name.replace(/\.[^.]+$/, ""));
@@ -671,7 +671,7 @@ export default function Home() {
                       {["PDF", "DOCX", "TXT", "MD"].map((t) => (
                         <span key={t} className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 text-xs text-slate-300">{t}</span>
                       ))}
-                      <span className="text-xs text-slate-500">up to 10 MB</span>
+                      <span className="text-xs text-slate-500">up to 5 MB</span>
                     </span>
                     <input type="file" accept=".pdf,.docx,.txt,.md" onChange={onFile} className="hidden" />
                   </label>

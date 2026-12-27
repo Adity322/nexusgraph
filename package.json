@@ -8,7 +8,7 @@
     "start": "node scripts/start.mjs",
     "start:web": "next start",
     "lint": "eslint",
-    "postinstall": "prisma skills sync || exit 0",
+    "postinstall": "prisma generate && (prisma skills sync || exit 0)",
     "worker": "tsx src/worker/index.ts",
     "test": "tsx --test scripts/*.test.ts",
     "measure:latency": "tsx scripts/latency.ts",
