@@ -24,13 +24,20 @@ export const metadata: Metadata = {
   description: "Turn notes into knowledge maps",
 };
 
+// Remember an explicit theme choice before the first paint.
+const theme = `try{const v=localStorage.getItem("ng-theme");if(v==="light"||v==="dark")document.documentElement.dataset.theme=v}catch{}`;
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
+      suppressHydrationWarning
       data-scroll-behavior="smooth"
       className={`${geistSans.variable} ${geistMono.variable} ${display.variable} h-full antialiased`}
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: theme }} />
+      </head>
       <body className="min-h-full flex flex-col">{children}</body>
     </html>
   );

@@ -2,13 +2,28 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-  ReactFlow, ReactFlowProvider, Background, BackgroundVariant, Controls, MiniMap, Handle, Position,
-  useNodesState, useEdgesState, useReactFlow,
-  type Node, type Edge, type NodeProps, type NodeTypes,
+  ReactFlow,
+  ReactFlowProvider,
+  Background,
+  BackgroundVariant,
+  Controls,
+  MiniMap,
+  Handle,
+  Position,
+  useNodesState,
+  useEdgesState,
+  useReactFlow,
+  type Node,
+  type Edge,
+  type NodeProps,
+  type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import Icon from "@/components/Icon";
+import ThemeButton from "@/components/ThemeButton";
+import "./canvas.css";
 import StatusPill from "@/components/StatusPill";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import Toast from "@/components/Toast";
@@ -17,20 +32,40 @@ import { layoutIncremental, NODE_W, NODE_H, type CNode } from "@/lib/layout";
 
 const PALETTE = ["#34d399", "#22d3ee", "#a3e635", "#fbbf24", "#fb7185", "#f472b6"];
 const ICONS = ["💡", "📌", "⭐", "🔥", "⚠️", "✅", "❓", "📚", "🔗", "🎯"];
-const colorFor = (d: number) => PALETTE[d % PALETTE.length];
+const narrowScreen = "(max-width: 720px)";
+function watchScreen(update: () => void) {
+  const mq = window.matchMedia(narrowScreen);
+  mq.addEventListener("change", update);
+  return () => mq.removeEventListener("change", update);
+}
+function isNarrow() {
+  return window.matchMedia(narrowScreen).matches;
+}
+function serverScreen() {
+  return false;
+}
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
 type ConceptData = {
-  label: string; depth: number; mentions: number; isCenter: boolean;
-  color?: string | null; icon?: string | null;
-  dim?: boolean; match?: boolean;
+  label: string;
+  depth: number;
+  mentions: number;
+  isCenter: boolean;
+  color?: string | null;
+  icon?: string | null;
+  dim?: boolean;
+  match?: boolean;
 };
 type Api = { id: string; title: string; status: string; createdAt: string; nodes: CNode[] };
 type Pending = { kind: "node" | "canvas"; title: string; message: string };
 type Hit = { id: string; label: string; sim: number };
 type SearchState = { q: string; matches: Hit[]; pathIds: string[] } | null;
 type HistoryEvent = {
-  id: string; type: string; createdAt: string; undoneAt: string | null; undoable: boolean;
+  id: string;
+  type: string;
+  createdAt: string;
+  undoneAt: string | null;
+  undoable: boolean;
   payload: Record<string, unknown>;
 };
 type HistoryState = { events: HistoryEvent[]; nextUndoId: string | null };
@@ -72,34 +107,20 @@ function subtreeIds(nodes: CNode[], rootId: string): string[] {
 }
 
 function ConceptNode({ data, selected }: NodeProps<Node<ConceptData>>) {
-  const c = data.color ?? colorFor(data.depth);
-  const hot = selected || !!data.match;
   return (
     <div
-      className="flex items-center gap-3 rounded-2xl border px-4 py-3 backdrop-blur-xl transition-all duration-300"
-      style={{
-        width: NODE_W,
-        minHeight: NODE_H,
-        opacity: data.dim ? 0.2 : 1,
-        borderColor: hot ? c : "rgba(255,255,255,0.10)",
-        boxShadow: hot ? `0 0 0 1px ${c}, 0 10px 40px -10px ${c}88` : "0 10px 30px -12px rgba(0,0,0,.6)",
-        background: data.isCenter ? `linear-gradient(135deg, ${c}33, rgba(255,255,255,0.04))` : "rgba(255,255,255,0.04)",
-      }}
+      className="concept"
+      data-root={data.isCenter}
+      data-active={selected || data.match}
+      style={{ width: NODE_W, minHeight: NODE_H, opacity: data.dim && !selected ? 0.35 : 1 }}
     >
       <Handle type="target" position={Position.Top} style={{ opacity: 0 }} />
-      {data.icon ? (
-        <span className="shrink-0 text-base leading-none">{data.icon}</span>
-      ) : (
-        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: c, boxShadow: `0 0 12px ${c}` }} />
+      {data.icon && <span>{data.icon}</span>}
+      {data.color && (
+        <span className="size-3 shrink-0 rounded-full border border-current" style={{ background: data.color }} />
       )}
-      <span className={`flex-1 leading-snug text-slate-100 ${data.isCenter ? "text-[15px] font-semibold" : "text-sm font-medium"}`}>
-        {data.label}
-      </span>
-      {data.mentions > 1 && (
-        <span className="rounded-full px-2 py-0.5 text-[10px] font-semibold" style={{ background: `${c}22`, color: c }}>
-          x{data.mentions}
-        </span>
-      )}
+      <span className="min-w-0 flex-1 wrap-anywhere">{data.label}</span>
+      {data.mentions > 1 && <span className="text-xs">×{data.mentions}</span>}
       <Handle type="source" position={Position.Bottom} style={{ opacity: 0 }} />
     </div>
   );
@@ -121,7 +142,15 @@ function CanvasInner() {
   const [undoing, setUndoing] = useState(false);
   const [missing, setMissing] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState<string | null>(null);
+  const mobile = useSyncExternalStore(watchScreen, isNarrow, serverScreen);
+  const [mode, setMode] = useState<"map" | "outline" | null>(null);
+  const outline = mode ? mode === "outline" : mobile;
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const [resultsOpen, setResultsOpen] = useState(false);
+  const menu = useRef<HTMLDetailsElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const [doneMsg, setDoneMsg] = useState("");
   const [notice, setNotice] = useState("");
   const [perm, setPerm] = useState<NotificationPermission | "unsupported">("default");
@@ -145,24 +174,24 @@ function CanvasInner() {
   const [searching, setSearching] = useState(false);
   const searchSeq = useRef(0);
 
-  // a warning handed over from the new-map form (e.g. the source was trimmed to the character limit)
+  // Read transient browser state after hydration, before showing the loaded map.
   useEffect(() => {
-    try {
-      const raw = sessionStorage.getItem("nexus-notice");
-      if (!raw) return;
-      const n = JSON.parse(raw) as { id?: string; msg?: string };
-      if (n.id === id && n.msg) {
-        setNotice(n.msg);
-        sessionStorage.removeItem("nexus-notice");
+    const timer = window.setTimeout(() => {
+      setPerm(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
+      try {
+        const raw = sessionStorage.getItem("nexus-notice");
+        if (!raw) return;
+        const n = JSON.parse(raw) as { id?: string; msg?: string };
+        if (n.id === id && n.msg) {
+          setNotice(n.msg);
+          sessionStorage.removeItem("nexus-notice");
+        }
+      } catch {
+        /* Storage can be disabled. */
       }
-    } catch {
-      /* ignore a malformed notice */
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [id]);
-
-  useEffect(() => {
-    setPerm(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
-  }, []);
 
   async function enableNotify() {
     const p = await Notification.requestPermission();
@@ -198,7 +227,36 @@ function CanvasInner() {
   }, [id, router, reloadKey]);
 
   // FR-15: nodes that already have a stored position stay exactly where they are; only new ones are placed
-  const placed = useMemo(() => (data ? layoutIncremental(data.title, data.nodes) : []), [data]);
+  const all = useMemo(() => (data ? layoutIncremental(data.title, data.nodes) : []), [data]);
+  const focused = all.find((n) => n.id === focusId);
+  const placed = useMemo(() => {
+    if (!focused) return all;
+    const members = new Set(subtreeIds(all, focused.id));
+    return all
+      .filter((n) => members.has(n.id))
+      .map((n) => (n.id === focused.id ? { ...n, parentId: null, isCenter: true } : n));
+  }, [all, focused]);
+
+  const hasNodes = all.length > 0;
+  // Reframe only on view changes. Dragging, editing, or polling preserves the camera.
+  useEffect(() => {
+    const el = stage.current;
+    if (!el || outline) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const observer = new ResizeObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const target = selRef.current;
+        const single = !focusId && target;
+        fitView({ nodes: single ? [{ id: single }] : undefined, padding: "5%", maxZoom: 1.1, duration: 220 });
+      }, 80);
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      clearTimeout(timer);
+    };
+  }, [outline, focusId, fitView, hasNodes]);
 
   // FR-12: the change log (kept fresh after every edit, undo and finished extraction)
   const finished = data?.status === "DONE" || data?.status === "FAILED";
@@ -224,7 +282,7 @@ function CanvasInner() {
     prevStatus.current = data.status;
     if ((was === "PENDING" || was === "PROCESSING") && data.status === "DONE") {
       setDoneMsg(`Your map is ready: ${data.nodes.length} concepts extracted`);
-      if (!userMoved.current) setTimeout(() => fitView({ duration: 600, padding: 0.25 }), 150);
+      if (!userMoved.current) setTimeout(() => fitView({ duration: 600, padding: "5%" }), 150);
       if (document.hidden && typeof Notification !== "undefined" && Notification.permission === "granted") {
         new Notification("NexusGraph: map ready", {
           body: `${data.title} - ${data.nodes.length} concepts extracted`,
@@ -259,12 +317,17 @@ function CanvasInner() {
         if (seq !== searchSeq.current) return;
         setSearch({ q, matches: j.matches, pathIds: j.pathIds });
       } catch {
-        if (seq === searchSeq.current) show("Search failed. Please try again.", "error");
+        if (seq === searchSeq.current) {
+          setResultsOpen(false);
+          setSearch(null);
+          setQuery("");
+          show("Search failed. Please try again.", "error");
+        }
       } finally {
         if (seq === searchSeq.current) setSearching(false);
       }
     },
-    [id, show]
+    [id, show],
   );
 
   useEffect(() => {
@@ -276,60 +339,74 @@ function CanvasInner() {
   useEffect(() => {
     const hasSearch = !!search && search.matches.length > 0;
     const pathSet = new Set(search?.pathIds ?? []);
+    if (!hasSearch && selectedId) {
+      const parents = new Map(placed.map((n) => [n.id, n.parentId]));
+      let current: string | null | undefined = selectedId;
+      while (current && !pathSet.has(current)) {
+        pathSet.add(current);
+        current = parents.get(current);
+      }
+    }
     const matchSet = new Set(search?.matches.map((m) => m.id) ?? []);
-    const inPath = (nid: string) =>
-      pathSet.has(nid) ||
-      (nid === "__center__" && placed.some((p) => p.parentId === "__center__" && pathSet.has(p.id)));
+    if (placed.some((p) => p.parentId === "__center__" && pathSet.has(p.id))) pathSet.add("__center__");
+    const inPath = (nid: string) => pathSet.has(nid);
 
     setNodes(
       placed.map((p) => ({
         id: p.id,
         type: "concept",
+        draggable: p.id !== "__center__",
+        ariaLabel: p.label,
         position: { x: p.x, y: p.y },
         selected: p.id === selRef.current,
         data: {
-          label: p.label, depth: p.depth, mentions: p.mentions, isCenter: !!p.isCenter,
-          color: p.color, icon: p.icon,
+          label: p.label,
+          depth: p.depth,
+          mentions: p.mentions,
+          isCenter: !!p.isCenter,
+          color: p.color,
+          icon: p.icon,
           dim: hasSearch && !inPath(p.id),
           match: matchSet.has(p.id),
         },
-      }))
+      })),
     );
     setEdges(
       placed
         .filter((p) => p.parentId)
         .map((p) => {
-          const lit = !hasSearch || (inPath(p.id) && inPath(p.parentId!));
+          const lit = inPath(p.id) && inPath(p.parentId!);
           return {
             id: `e-${p.id}`,
             source: p.parentId!,
             target: p.id,
             type: "default",
             style: {
-              stroke: p.color ?? colorFor(p.depth),
-              strokeOpacity: hasSearch ? (lit ? 0.85 : 0.07) : 0.45,
-              strokeWidth: hasSearch && lit ? 2.2 : 1.6,
+              stroke: lit ? "var(--brand)" : (p.color ?? "var(--wire)"),
+              strokeOpacity: hasSearch && !lit ? 0.15 : 1,
+              strokeWidth: lit ? 2.4 : 1.4,
             },
           };
-        })
+        }),
     );
     if (placed.length !== lastCount.current) {
       lastCount.current = placed.length;
       // only auto-fit while the person has not taken control of the camera
       if (!userMoved.current) {
-        const t = setTimeout(() => fitView({ duration: 500, padding: 0.25 }), 80);
+        const t = setTimeout(() => fitView({ duration: 500, padding: "5%", maxZoom: 1.1 }), 80);
         return () => clearTimeout(t);
       }
     }
-  }, [placed, search, setNodes, setEdges, fitView]);
+  }, [placed, search, selectedId, setNodes, setEdges, fitView]);
 
   const select = useCallback(
     (nid: string | null) => {
       selRef.current = nid;
       setSelectedId(nid);
+      setDraft(null);
       setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === nid })));
     },
-    [setNodes]
+    [setNodes],
   );
 
   // FR-12: revert the most recent change, then reload the canvas from the server
@@ -339,7 +416,9 @@ function CanvasInner() {
       setUndoing(true);
       try {
         const r = await fetch(`/api/canvases/${id}/history/undo`, {
-          method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ eventId }),
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ eventId }),
         });
         const j = (await r.json().catch(() => ({}))) as { error?: string };
         if (!r.ok) show(j.error ?? "Could not undo that change", "error");
@@ -354,7 +433,7 @@ function CanvasInner() {
         bumpHistory();
       }
     },
-    [id, undoing, show, bumpHistory]
+    [id, undoing, show, bumpHistory],
   );
 
   // Ctrl/Cmd+Z, unless the person is typing in a field (where it should undo their typing)
@@ -378,13 +457,41 @@ function CanvasInner() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  function focusNode(nid: string) {
+  function pick(nid: string) {
+    if (nid === "__center__") return;
+    setHistoryOpen(false);
+    setResultsOpen(false);
     select(nid);
-    fitView({ nodes: [{ id: nid }], duration: 500, padding: 1.2, maxZoom: 1.1 });
   }
+
+  function focusNode(nid: string) {
+    if (focused && !placed.some((n) => n.id === nid)) setFocusId(null);
+    pick(nid);
+    searchInput.current?.blur();
+    if (!outline)
+      setTimeout(() => fitView({ nodes: [{ id: nid }], duration: 240, padding: "5%", maxZoom: 1.1 }), 120);
+  }
+
+  useEffect(() => {
+    const keyHandler = (e: KeyboardEvent) => {
+      if (pending) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && searchInput.current) {
+        e.preventDefault();
+        searchInput.current.focus();
+      }
+      if (e.key === "Escape" && e.target !== searchInput.current) {
+        if (menu.current?.open) menu.current.open = false;
+        else if (historyOpen) setHistoryOpen(false);
+        else select(null);
+      }
+    };
+    window.addEventListener("keydown", keyHandler);
+    return () => window.removeEventListener("keydown", keyHandler);
+  }, [historyOpen, pending, select]);
 
   function clearSearch() {
     searchSeq.current++;
+    setResultsOpen(false);
     setQuery("");
     setSearch(null);
     setSearching(false);
@@ -394,24 +501,27 @@ function CanvasInner() {
   const parent = selected?.parentId ? data?.nodes.find((n) => n.id === selected.parentId) : null;
   const children = selected ? (data?.nodes.filter((n) => n.parentId === selected.id) ?? []) : [];
 
-  useEffect(() => {
-    setDraft(selected?.label ?? "");
-  }, [selected?.id, selected?.label]);
-
   const updateNode = useCallback(
     async (nid: string, patch: Partial<Pick<CNode, "label" | "color" | "icon">>) => {
       setData((d) => d && { ...d, nodes: d.nodes.map((n) => (n.id === nid ? { ...n, ...patch } : n)) });
-      const r = await fetch(`/api/nodes/${nid}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(patch) });
-      if (!r.ok) flash("Could not save that change");
-      else bumpHistory();
+      const r = await fetch(`/api/nodes/${nid}`, {
+        method: "PATCH",
+        headers: JSON_HEADERS,
+        body: JSON.stringify(patch),
+      }).catch(() => null);
+      if (!r?.ok) {
+        flash("Could not save that change");
+        setReloadKey((k) => k + 1);
+      } else bumpHistory();
     },
-    [flash, bumpHistory]
+    [flash, bumpHistory],
   );
 
   function commitLabel() {
     if (!selected) return;
-    const v = draft.trim();
+    const v = (draft ?? selected.label).trim();
     if (!v) return setDraft(selected.label);
+    setDraft(null);
     if (v !== selected.label) updateNode(selected.id, { label: v });
   }
 
@@ -419,10 +529,14 @@ function CanvasInner() {
     async (nid: string, pos: { x: number; y: number }) => {
       if (nid === "__center__") return; // the synthetic title node is not stored
       setData((d) => d && { ...d, nodes: d.nodes.map((n) => (n.id === nid ? { ...n, x: pos.x, y: pos.y } : n)) });
-      const r = await fetch(`/api/nodes/${nid}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(pos) });
-      if (!r.ok) flash("Could not save the position");
+      const r = await fetch(`/api/nodes/${nid}`, {
+        method: "PATCH",
+        headers: JSON_HEADERS,
+        body: JSON.stringify(pos),
+      }).catch(() => null);
+      if (!r?.ok) flash("Could not save the position");
     },
-    [flash]
+    [flash],
   );
 
   function askDeleteNode() {
@@ -459,11 +573,12 @@ function CanvasInner() {
         if (!r.ok) throw new Error("delete failed");
         const set = new Set(gone);
         select(null);
+        if (focusId && set.has(focusId)) setFocusId(null);
         setData((d) => d && { ...d, nodes: d.nodes.filter((n) => !set.has(n.id)) });
         show(
           gone.length > 1 ? `Deleted "${label}" and ${gone.length - 1} sub-concepts` : `Deleted "${label}"`,
           "success",
-          { label: "Undo", onClick: () => undo() }
+          { label: "Undo", onClick: () => undo() },
         );
         bumpHistory();
       } else {
@@ -487,371 +602,443 @@ function CanvasInner() {
     // the server laid the whole tree out again and stored it; load those positions
     setReloadKey((n) => n + 1);
     userMoved.current = false;
-    setTimeout(() => fitView({ duration: 500, padding: 0.25 }), 400);
+    setTimeout(() => fitView({ duration: 500, padding: "5%" }), 400);
   }
 
   if (missing) {
     return (
-      <div className="grid min-h-screen place-items-center text-center">
-        <div>
-          <p className="text-lg font-medium text-white">Canvas not found</p>
-          <Link href="/dashboard" className="mt-3 inline-block text-sm text-violet-300 hover:text-violet-200">Back to canvases</Link>
-        </div>
+      <div className="m-auto p-6 text-center">
+        <p>Map not found</p>
+        <Link href="/dashboard" className="mt-3 inline-block text-sm text-brand">
+          Back to maps
+        </Link>
       </div>
     );
   }
 
-  const working = data && (data.status === "PENDING" || data.status === "PROCESSING");
-  const canSearch = !!data && data.nodes.length > 0;
-
+  const working = data?.status === "PENDING" || data?.status === "PROCESSING";
+  const canSearch = !!data?.nodes.length;
+  const panel = historyOpen || !!selected;
+  const focusTarget = selected && (children.length ? selected.id : parent?.id);
+  const label = draft ?? selected?.label ?? "";
   return (
-    <div className="fixed inset-0 bg-[#06090a]">
-      <header className="absolute inset-x-0 top-0 z-20 flex h-16 items-center gap-4 border-b border-white/10 bg-[#06090a]/70 px-5 backdrop-blur-xl">
-        <Link href="/dashboard" className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-300 hover:bg-white/5">
-          Back
+    <div className="workspace">
+      <header className="map-toolbar">
+        <Link className="icon-button" aria-label="Back to maps" title="Back to maps" href="/dashboard">
+          <Icon name="left" size={20} />
         </Link>
-        <div className="min-w-0">
-          <h1 className="truncate text-base font-semibold text-white">{data?.title ?? "Loading..."}</h1>
-          <p className="text-xs text-slate-400">{data ? `${data.nodes.length} concepts` : ""}</p>
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate font-semibold tracking-tight" title={data?.title}>
+            {data?.title ?? "Loading map…"}
+          </h1>
+          {data && (
+            <p className="truncate text-xs text-subtle">
+              {data.nodes.length} {data.nodes.length === 1 ? "concept" : "concepts"}
+            </p>
+          )}
         </div>
-        <StatusPill status={data?.status} />
-        {working && perm === "default" && (
-          <button
-            onClick={enableNotify}
-            className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/5"
-          >
-            Notify me when ready
-          </button>
-        )}
-
+        <div className="hidden lg:block">
+          <StatusPill status={data?.status} />
+        </div>
         {canSearch && (
-          <div className="relative ml-2 hidden w-72 md:block lg:w-96">
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") clearSearch();
-              }}
-              placeholder="Search by meaning, e.g. protecting passwords"
-              className="w-full rounded-xl border border-white/10 bg-white/[0.05] py-2 pl-3.5 pr-9 text-sm text-white outline-none placeholder:text-slate-500 focus:border-violet-400/60"
-            />
-            {query && (
-              <button
-                onClick={clearSearch}
-                aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
-              >
-                x
-              </button>
-            )}
-
-            {query.trim().length >= 2 && (searching || search) && (
-              <div className="absolute left-0 right-0 top-full z-40 mt-2 overflow-hidden rounded-xl border border-white/10 bg-[#0a100e]/95 shadow-2xl backdrop-blur-xl">
-                {searching && !search ? (
-                  <p className="px-3.5 py-3 text-sm text-slate-400">Searching...</p>
-                ) : search && search.matches.length === 0 ? (
-                  <p className="px-3.5 py-3 text-sm text-slate-400">No concepts to search yet.</p>
+          <div
+            className="map-search"
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) setResultsOpen(false);
+            }}
+          >
+            <div className="find-field">
+              <Icon name="search" />
+              <input
+                ref={searchInput}
+                aria-label="Search by meaning"
+                value={query}
+                onFocus={() => setResultsOpen(true)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setResultsOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    clearSearch();
+                  }
+                  if (e.key === "Enter" && search?.q === query.trim() && search.matches[0])
+                    focusNode(search.matches[0].id);
+                }}
+                placeholder="Search by meaning"
+              />
+              {query && (
+                <button className="p-1" onClick={clearSearch} aria-label="Clear search">
+                  <Icon name="close" />
+                </button>
+              )}
+            </div>
+            {resultsOpen && query.trim().length >= 2 && (
+              <div className="result-list">
+                {search?.q !== query.trim() || searching ? (
+                  <p>Searching…</p>
+                ) : search.matches.length === 0 ? (
+                  <p>No matching concepts</p>
                 ) : (
-                  <ul className="max-h-72 overflow-y-auto py-1">
-                    {search?.matches.map((m, i) => (
-                      <li key={m.id}>
-                        <button
-                          onClick={() => focusNode(m.id)}
-                          className="flex w-full items-center justify-between gap-3 px-3.5 py-2 text-left text-sm text-slate-200 hover:bg-white/5"
-                        >
-                          <span className="truncate">{m.label}</span>
-                          {i === 0 && (
-                            <span className="shrink-0 rounded-full bg-violet-400/15 px-2 py-0.5 text-[10px] font-semibold text-violet-300">
-                              Best match
-                            </span>
-                          )}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                  search.matches.map((m) => (
+                    <button key={m.id} onMouseDown={(e) => e.preventDefault()} onClick={() => focusNode(m.id)}>
+                      <Icon name="branch" />
+                      {m.label}
+                    </button>
+                  ))
                 )}
               </div>
             )}
           </div>
         )}
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="flex items-center gap-0.5">
           <button
+            className="icon-button"
+            disabled={!canUndo || undoing}
             onClick={() => undo()}
-            disabled={!history.nextUndoId || !finished || undoing}
-            title="Undo the last change (Ctrl/Cmd+Z)"
-            className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-300 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-40"
+            aria-label="Undo"
+            title="Undo (⌘/Ctrl Z)"
           >
-            Undo
+            <Icon name="undo" size={19} />
           </button>
           <button
-            onClick={() => setHistoryOpen((o) => !o)}
+            className="icon-button"
             aria-pressed={historyOpen}
-            className={`rounded-lg border px-3 py-1.5 text-sm hover:bg-white/5 ${
-              historyOpen ? "border-emerald-400/50 text-emerald-200" : "border-white/10 text-slate-300"
-            }`}
+            aria-label="History"
+            title="History"
+            onClick={() => {
+              select(null);
+              setHistoryOpen(!historyOpen);
+            }}
           >
-            History
+            <Icon name="history" size={19} />
           </button>
-          <button
-            onClick={resetLayout}
-            className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-300 hover:bg-white/5"
+          <div className="hidden md:block">
+            <ThemeButton />
+          </div>
+          <details
+            ref={menu}
+            className="relative"
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+            }}
           >
-            Reset layout
-          </button>
-          <button
-            onClick={askDeleteCanvas}
-            className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-400 hover:bg-white/5 hover:text-rose-300"
-          >
-            Delete
-          </button>
+            <summary className="icon-button list-none [&::-webkit-details-marker]:hidden" aria-label="Map actions">
+              <Icon name="more" size={20} />
+            </summary>
+            <div
+              className="result-list right-0 w-48!"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (menu.current) menu.current.open = false;
+              }}
+            >
+              <button disabled={!data} onClick={resetLayout}>
+                Reset layout
+              </button>
+              <button disabled={!data} className="text-danger" onClick={askDeleteCanvas}>
+                Delete map
+              </button>
+            </div>
+          </details>
         </div>
       </header>
-
-      <div className="absolute inset-x-0 bottom-0 top-16">
-        <ReactFlow
-          nodes={nodes}
-          edges={edges}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          nodeTypes={nodeTypes}
-          minZoom={0.15}
-          maxZoom={1.6}
-          fitView
-          fitViewOptions={{ padding: 0.25 }}
-          nodesConnectable={false}
-          deleteKeyCode={null}
-          panOnDrag
-          panOnScroll
-          zoomOnScroll={false}
-          onNodeClick={(_, n) => select(n.id)}
-          onNodeDoubleClick={(_, n) => {
-            select(n.id);
-            setTimeout(() => {
-              nameRef.current?.focus();
-              nameRef.current?.select();
-            }, 60);
-          }}
-          onMoveStart={(e) => {
-            if (e) userMoved.current = true;
-          }}
-          onNodeDragStop={(_, n) => savePosition(n.id, n.position)}
-          onPaneClick={() => select(null)}
-          className="dark !bg-transparent"
-        >
-          <Background variant={BackgroundVariant.Dots} gap={24} size={1.3} color="rgba(255,255,255,0.09)" />
-          <Controls showInteractive={false} position="bottom-left" />
-          <MiniMap
-            pannable
-            zoomable
-            position="bottom-right"
-            nodeColor={(n) => {
-              const d = n.data as ConceptData;
-              return d.color ?? colorFor(d.depth);
-            }}
-            maskColor="rgba(6,9,10,0.75)"
-            style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12 }}
-          />
-        </ReactFlow>
-      </div>
-
-      {working && nodes.length === 0 && (
-        <div className="pointer-events-none absolute inset-0 top-16 z-10 grid place-items-center">
-          <div className="text-center">
-            <div className="mx-auto h-10 w-10 animate-pulse rounded-full" style={{ background: "linear-gradient(135deg,#10b981,#22d3ee)" }} />
-            <p className="mt-4 text-sm text-slate-300">Extracting concepts...</p>
-            <p className="mt-1 text-xs text-slate-500">Nodes will appear here as they are found.</p>
-          </div>
-        </div>
-      )}
-
-      {data?.status === "FAILED" && (
-        <div className="absolute left-1/2 top-20 z-20 -translate-x-1/2 rounded-xl border border-rose-400/30 bg-rose-500/10 px-4 py-2 text-sm text-rose-300">
-          Extraction failed. Delete this canvas and try again in a minute.
-        </div>
-      )}
-
-      {doneMsg && (
-        <div className="absolute left-1/2 top-20 z-30 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-emerald-400/40 bg-emerald-500/15 px-4 py-3 text-sm text-emerald-200 shadow-2xl backdrop-blur-xl">
-          <span className="h-2 w-2 rounded-full bg-emerald-400" />
-          <span>{doneMsg}</span>
-          <button onClick={() => setDoneMsg("")} className="ml-2 text-xs opacity-70 hover:opacity-100">
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {notice && (
-        <div role="alert" className="absolute left-1/2 top-36 z-30 flex max-w-[92vw] -translate-x-1/2 items-start gap-3 rounded-2xl border border-amber-400/40 bg-amber-500/15 px-4 py-3 text-sm text-amber-100 shadow-2xl backdrop-blur-xl">
-          <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-amber-400" />
-          <span>{notice}</span>
-          <button onClick={() => setNotice("")} className="ml-2 shrink-0 text-xs opacity-70 hover:opacity-100">
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {data?.status === "DONE" && data.nodes.length === 0 && (
-        <div className="pointer-events-none absolute inset-0 top-16 z-10 grid place-items-center text-center">
-          <div>
-            <p className="font-medium text-white">No concepts to show</p>
-            <p className="mt-1 text-xs text-slate-500">Nothing was extracted, or every concept was deleted.</p>
-          </div>
-        </div>
-      )}
-
-      {historyOpen && (
-        <aside
-          aria-label="History"
-          className="absolute left-4 top-20 z-20 flex max-h-[calc(100vh-7rem)] w-80 flex-col rounded-2xl border border-white/10 bg-[#0a100e]/90 shadow-2xl backdrop-blur-xl"
-        >
-          <div className="flex items-center justify-between px-4 pt-4">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">History</p>
-            <button onClick={() => setHistoryOpen(false)} className="px-1 text-slate-400 hover:text-white">x</button>
-          </div>
-          <p className="px-4 pt-1 text-xs text-slate-500">Changes are undone newest first. Deleted concepts can be restored.</p>
-          <ul className="mt-3 flex-1 space-y-1 overflow-y-auto px-2 pb-3">
-            {history.events.length === 0 && (
-              <li className="px-2 py-3 text-sm text-slate-400">
-                {finished ? "No changes yet." : "History appears once extraction finishes."}
-              </li>
-            )}
-            {history.events.map((e) => {
-              const next = e.id === history.nextUndoId;
-              return (
-                <li
-                  key={e.id}
-                  className={`rounded-lg px-2.5 py-2 ${next ? "bg-white/[0.06]" : ""} ${e.undoneAt ? "opacity-50" : ""}`}
-                >
-                  <p className={`text-sm text-slate-200 ${e.undoneAt ? "line-through" : ""}`}>{describeEvent(e)}</p>
-                  <div className="mt-1 flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-500">
-                      {new Date(e.createdAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-                      {e.undoneAt ? " - undone" : ""}
-                    </span>
-                    {next && (
-                      <button
-                        onClick={() => undo(e.id)}
-                        disabled={undoing}
-                        className="rounded-md border border-emerald-400/40 px-2 py-0.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-400/10 disabled:opacity-50"
-                      >
-                        Undo
-                      </button>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </aside>
-      )}
-
-      {selected && (
-        <aside className="absolute right-4 top-20 z-20 max-h-[calc(100vh-7rem)] w-72 overflow-y-auto rounded-2xl border border-white/10 bg-[#0a100e]/85 p-4 shadow-2xl backdrop-blur-xl">
-          <div className="flex items-center justify-between">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Concept</p>
-            <button onClick={() => select(null)} className="px-1 text-slate-400 hover:text-white">x</button>
-          </div>
-
-          <label className="mt-3 block text-xs text-slate-400">Name</label>
-          <div className="mt-1.5 flex gap-2">
-            <input
-              ref={nameRef}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") commitLabel();
-                if (e.key === "Escape") setDraft(selected.label);
-              }}
-              maxLength={80}
-              placeholder="Concept name"
-              className="min-w-0 flex-1 rounded-lg border border-white/15 bg-white/[0.05] px-3 py-2 text-sm text-white outline-none focus:border-violet-400/60"
-            />
-            <button
-              onClick={commitLabel}
-              disabled={!draft.trim() || draft.trim() === selected.label}
-              className="rounded-lg px-3 py-2 text-sm font-semibold text-white disabled:opacity-40"
-              style={{ background: "linear-gradient(135deg,#10b981,#14b8a6)" }}
-            >
-              Save
+      {working && (
+        <div role="status" className="map-banner">
+          {data.status === "PENDING" ? "Queued for extraction" : "Extracting concepts…"}
+          {perm === "default" && (
+            <button className="underline" onClick={enableNotify}>
+              Notify me when ready
             </button>
-          </div>
-
-          <p className="mt-2 px-1 text-xs text-slate-400">{parent ? `Under ${parent.label}` : "Top-level concept"}</p>
-          <div className="mt-3 flex flex-wrap gap-2 px-1 text-xs">
-            <span className="rounded-full border border-white/10 px-2.5 py-1 text-slate-300">Mentioned {selected.mentions}x</span>
-            <span className="rounded-full border border-white/10 px-2.5 py-1 text-slate-300">{children.length} sub-concepts</span>
-          </div>
-
-          <p className="mt-4 px-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">Color</p>
-          <div className="mt-2 flex flex-wrap gap-2 px-1">
-            <button
-              onClick={() => updateNode(selected.id, { color: null })}
-              title="Automatic"
-              className="h-6 w-6 rounded-full border text-[10px] text-slate-300"
-              style={{ borderColor: !selected.color ? "#fff" : "rgba(255,255,255,0.2)" }}
-            >
-              A
-            </button>
-            {PALETTE.map((c) => (
-              <button
-                key={c}
-                onClick={() => updateNode(selected.id, { color: c })}
-                className="h-6 w-6 rounded-full border-2"
-                style={{ background: c, borderColor: selected.color === c ? "#fff" : "transparent" }}
-              />
-            ))}
-          </div>
-
-          <p className="mt-4 px-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">Icon</p>
-          <div className="mt-2 flex flex-wrap gap-1.5 px-1">
-            <button
-              onClick={() => updateNode(selected.id, { icon: null })}
-              title="No icon"
-              className="h-7 w-7 rounded-lg border text-xs text-slate-300"
-              style={{ borderColor: !selected.icon ? "#fff" : "rgba(255,255,255,0.2)" }}
-            >
-              -
-            </button>
-            {ICONS.map((ic) => (
-              <button
-                key={ic}
-                onClick={() => updateNode(selected.id, { icon: ic })}
-                className="h-7 w-7 rounded-lg border text-sm"
-                style={{ borderColor: selected.icon === ic ? "#fff" : "rgba(255,255,255,0.2)" }}
-              >
-                {ic}
-              </button>
-            ))}
-          </div>
-
-          {children.length > 0 && (
-            <>
-              <p className="mt-4 px-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">Sub-concepts</p>
-              <ul className="mt-1 space-y-0.5">
-                {children.map((c) => (
-                  <li key={c.id}>
-                    <button
-                      onClick={() => select(c.id)}
-                      className="w-full rounded-lg px-2.5 py-1.5 text-left text-sm text-slate-300 hover:bg-white/5"
-                    >
-                      {c.label}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
           )}
-
-          <button
-            onClick={askDeleteNode}
-            className="mt-5 w-full rounded-lg border border-rose-400/30 px-3 py-2 text-sm text-rose-300 hover:bg-rose-500/10"
-          >
-            Delete concept
+        </div>
+      )}
+      {data?.status === "FAILED" && (
+        <p role="alert" className="map-banner text-danger">
+          Extraction failed. You can keep this map and upload the source again.
+        </p>
+      )}
+      {doneMsg && (
+        <div className="map-banner" role="status">
+          {doneMsg}
+          <button className="underline" onClick={() => setDoneMsg("")}>
+            Dismiss
           </button>
-        </aside>
+        </div>
+      )}
+      {notice && (
+        <div className="map-banner text-caution" role="alert">
+          {notice}
+          <button className="underline" onClick={() => setNotice("")}>
+            Dismiss
+          </button>
+        </div>
       )}
 
+      <main className="map-body">
+        <div className="map-stage">
+          {canSearch && (
+            <div className="map-tools">
+              <div className="flex rounded-lg border border-rule bg-panel p-0.5 text-sm">
+                <button aria-pressed={!outline} onClick={() => setMode("map")}>
+                  <Icon name="branch" />
+                  Map
+                </button>
+                <button aria-pressed={outline} onClick={() => setMode("outline")}>
+                  <Icon name="list" />
+                  Outline
+                </button>
+              </div>
+              {focused && (
+                <button className="secondary" onClick={() => setFocusId(null)}>
+                  Show all
+                </button>
+              )}
+            </div>
+          )}
+          {!canSearch ? (
+            <div className="dot-paper grid min-h-0 flex-1 place-items-center p-5 text-center text-sm text-subtle">
+              {!data ? "Opening map…" : working ? "Your concepts will appear here." : "No concepts to show."}
+            </div>
+          ) : outline ? (
+            <div className="min-h-0 flex-1 overflow-auto p-3" aria-label="Concept outline">
+              {placed.map((n) => {
+                const match = search?.matches.some((m) => m.id === n.id);
+                return (
+                  <button
+                    key={n.id}
+                    disabled={n.id === "__center__"}
+                    aria-pressed={n.id === selectedId}
+                    onClick={() => pick(n.id)}
+                    style={{ paddingLeft: 12 + 16 * Math.min(6, n.depth - (focused?.depth ?? 0)) }}
+                    className={`outline-row ${match ? "text-brand font-semibold" : ""}`}
+                  >
+                    {n.icon || <Icon name={n.isCenter ? "book" : "branch"} size={15} />}
+                    <span className="min-w-0 wrap-anywhere">{n.label}</span>
+                    {n.mentions > 1 && <span className="ml-auto text-xs text-subtle">×{n.mentions}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="min-h-0 flex-1" ref={stage}>
+              <ReactFlow
+                nodes={nodes}
+                edges={edges}
+                onNodesChange={onNodesChange}
+                onEdgesChange={onEdgesChange}
+                nodeTypes={nodeTypes}
+                minZoom={0.15}
+                maxZoom={1.6}
+                fitView
+                fitViewOptions={{ padding: "5%", maxZoom: 1.1 }}
+                nodesConnectable={false}
+                deleteKeyCode={null}
+                panOnDrag
+                panOnScroll
+                zoomOnScroll={false}
+                onNodeClick={(_, n) => pick(n.id)}
+                onNodeDoubleClick={(_, n) => {
+                  pick(n.id);
+                  setTimeout(() => {
+                    nameRef.current?.focus();
+                    nameRef.current?.select();
+                  }, 60);
+                }}
+                onMoveStart={(e) => {
+                  if (e) userMoved.current = true;
+                }}
+                onNodeDragStop={(_, n) => savePosition(n.id, n.position)}
+                onPaneClick={() => select(null)}
+              >
+                <Background variant={BackgroundVariant.Dots} gap={22} size={1.15} color="var(--dot)" />
+                <Controls showInteractive={false} position="bottom-left" />
+                {!mobile && nodes.length > 16 && (
+                  <MiniMap
+                    pannable
+                    zoomable
+                    position="bottom-right"
+                    nodeColor={(n) => (n.data as ConceptData).color ?? "var(--brand)"}
+                    maskColor="color-mix(in srgb,var(--paper) 75%, transparent)"
+                    style={{ background: "var(--panel)", border: "1px solid var(--rule)", borderRadius: 8 }}
+                  />
+                )}
+              </ReactFlow>
+            </div>
+          )}
+        </div>
+        {panel && (
+          <aside
+            className="map-inspector"
+            aria-label={historyOpen ? "History" : "Concept details"}
+            key={historyOpen ? "history" : selectedId}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-sm font-medium text-subtle">{historyOpen ? "History" : "Concept details"}</h2>
+              <button
+                className="icon-button"
+                aria-label="Close panel"
+                onClick={() => {
+                  setHistoryOpen(false);
+                  select(null);
+                }}
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+            {historyOpen ? (
+              <>
+                <p className="mb-4 text-sm text-subtle">Undo changes starting with the latest edit.</p>
+                <ul className="divide-y divide-rule">
+                  {!history.events.length && (
+                    <li className="py-4 text-sm text-subtle">
+                      {finished ? "No edits yet." : "History appears after extraction."}
+                    </li>
+                  )}
+                  {history.events.map((e) => (
+                    <li key={e.id} className="py-4 text-sm">
+                      <p className={e.undoneAt ? "text-subtle line-through" : ""}>{describeEvent(e)}</p>
+                      <div className="mt-2 flex items-center justify-between gap-2 text-xs text-subtle">
+                        {new Date(e.createdAt).toLocaleString([], {
+                          month: "short",
+                          day: "numeric",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                        {e.undoneAt && " · Undone"}
+                        {history.nextUndoId === e.id && (
+                          <button
+                            className="font-medium text-brand"
+                            disabled={undoing || !finished}
+                            onClick={() => undo(e.id)}
+                          >
+                            Undo
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              selected && (
+                <>
+                  <h3 className="font-display text-3xl leading-tight tracking-tight">{selected.label}</h3>
+                  <p className="mt-2 text-sm text-subtle">
+                    {selected.mentions} {selected.mentions === 1 ? "mention" : "mentions"} · {children.length}{" "}
+                    {children.length === 1 ? "child" : "children"}
+                  </p>
+                  {focusTarget && focusTarget !== focused?.id && focusTarget !== all[0]?.id && (
+                    <button
+                      className="secondary mt-5"
+                      onClick={() => {
+                        clearSearch();
+                        setFocusId(focusTarget);
+                      }}
+                    >
+                      <Icon name="focus" />
+                      Focus branch
+                    </button>
+                  )}
+                  {parent && (
+                    <div className="mt-5">
+                      <p className="mb-1 text-xs text-subtle">Parent</p>
+                      <button
+                        className="inline-flex items-center gap-2 py-1 text-left text-sm font-medium text-brand"
+                        onClick={() => focusNode(parent.id)}
+                      >
+                        {parent.label}
+                        <Icon name="upRight" />
+                      </button>
+                    </div>
+                  )}
+                  {children.length > 0 && (
+                    <div className="mt-5">
+                      <h4 className="mb-1 text-xs text-subtle">Sub-concepts</h4>
+                      {children.map((c) => (
+                        <button
+                          className="flex w-full items-center gap-2 border-b border-rule py-2.5 text-left text-sm hover:text-brand"
+                          key={c.id}
+                          onClick={() => focusNode(c.id)}
+                        >
+                          <Icon name="branch" size={15} />
+                          {c.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <label
+                    htmlFor="concept-name"
+                    className="mt-6 block border-t border-rule pt-5 text-xs text-subtle"
+                  >
+                    Rename concept
+                  </label>
+                  <form
+                    className="mt-2 flex items-center gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      commitLabel();
+                    }}
+                  >
+                    <input
+                      id="concept-name"
+                      ref={nameRef}
+                      value={label}
+                      onChange={(e) => setDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.stopPropagation();
+                          setDraft(null);
+                        }
+                      }}
+                      maxLength={80}
+                      className="min-w-0 flex-1 rounded-md border border-rule bg-paper px-3 py-2 text-sm"
+                    />
+                    <button className="primary" disabled={!label.trim() || label.trim() === selected.label}>
+                      Save
+                    </button>
+                  </form>
+                  <details className="my-5 border-y border-rule py-4 text-sm">
+                    <summary>Color and icon</summary>
+                    <div className="my-3 flex flex-wrap gap-2">
+                      {[null, ...PALETTE].map((c) => (
+                        <button
+                          key={c ?? "auto"}
+                          aria-label={c ?? "Automatic color"}
+                          aria-pressed={c === (selected.color ?? null)}
+                          onClick={() => updateNode(selected.id, { color: c })}
+                          className="size-7 rounded-full border border-rule aria-pressed:ring-2 aria-pressed:ring-ink"
+                          style={{ background: c ?? "var(--paper)" }}
+                        >
+                          {!c && "A"}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {[null, ...ICONS].map((icon) => (
+                        <button
+                          key={icon ?? "none"}
+                          aria-label={icon ?? "No icon"}
+                          aria-pressed={icon === (selected.icon ?? null)}
+                          onClick={() => updateNode(selected.id, { icon })}
+                          className="size-8 rounded-md border border-rule aria-pressed:bg-tint"
+                        >
+                          {icon ?? "–"}
+                        </button>
+                      ))}
+                    </div>
+                  </details>
+                  <button className="text-sm text-danger" onClick={askDeleteNode}>
+                    Delete concept
+                  </button>
+                </>
+              )
+            )}
+          </aside>
+        )}
+      </main>
       <Toast toast={toast} onClose={hide} />
       <ConfirmDialog
         open={!!pending}
@@ -868,7 +1055,9 @@ function CanvasInner() {
 export default function CanvasPage() {
   return (
     // useParams() is only known at request time, so Next needs a Suspense boundary above it
-    <Suspense fallback={<div className="grid min-h-screen place-items-center text-sm text-slate-400">Loading canvas...</div>}>
+    <Suspense
+      fallback={<div className="grid min-h-screen place-items-center text-sm text-subtle">Loading canvas...</div>}
+    >
       <ReactFlowProvider>
         <CanvasInner />
       </ReactFlowProvider>

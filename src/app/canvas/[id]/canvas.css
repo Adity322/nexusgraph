@@ -1,0 +1,223 @@
+.workspace {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+}
+.map-toolbar {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  position: relative;
+  z-index: 12;
+  padding: 10px 18px;
+  flex: none;
+  border-bottom: 1px solid var(--rule);
+  background: var(--panel);
+}
+.map-search {
+  position: relative;
+  width: clamp(200px, 28vw, 390px);
+}
+.map-search .find-field {
+  background: var(--paper);
+}
+.map-body,
+.map-stage {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+}
+.map-stage {
+  flex-direction: column;
+}
+.map-tools,
+.map-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--rule);
+  background: var(--panel);
+  padding: 8px 18px;
+}
+.map-tools button[aria-pressed] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 5px;
+  color: var(--subtle);
+  font-size: 13px;
+}
+.map-tools button[aria-pressed="true"] {
+  color: var(--brand);
+  background: var(--tint);
+  font-weight: 560;
+}
+.map-banner {
+  justify-content: center;
+  flex-wrap: wrap;
+  font-size: 14px;
+  padding-block: 10px;
+  background: var(--tint);
+  overflow-wrap: anywhere;
+  max-height: 20dvh;
+  overflow: auto;
+}
+.map-inspector {
+  width: min(345px, 36vw);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 14px 22px 32px;
+  border-left: 1px solid var(--rule);
+  background: var(--panel);
+  overscroll-behavior: contain;
+}
+.outline-row {
+  display: flex;
+  width: 100%;
+  text-align: left;
+  gap: 10px;
+  align-items: center;
+  min-height: 44px;
+  padding: 9px 14px;
+  font-size: 15px;
+  border-radius: 6px;
+}
+.outline-row svg {
+  color: var(--subtle);
+}
+.outline-row:hover {
+  background: var(--panel);
+}
+.outline-row[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--brand);
+}
+.workspace .react-flow {
+  background: var(--paper);
+}
+.workspace .react-flow__attribution {
+  background: var(--paper);
+  color: var(--subtle);
+}
+.workspace .react-flow__controls {
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 7px;
+  overflow: hidden;
+  box-shadow: none;
+}
+.workspace .react-flow__controls-button {
+  background: var(--panel);
+  color: var(--ink);
+  border-color: var(--rule);
+  width: 34px;
+  height: 34px;
+}
+.workspace .react-flow__controls-button:hover {
+  background: var(--tint);
+}
+.workspace .react-flow__controls-button svg {
+  fill: currentColor;
+}
+.workspace .react-flow__edge-path {
+  stroke-linecap: round;
+}
+.concept {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  line-height: 1.35;
+  padding: 12px 16px;
+  text-align: center;
+  border: 1.3px solid var(--wire);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  transition:
+    opacity 0.15s,
+    background-color 0.15s;
+}
+.concept:hover {
+  border-color: var(--brand);
+}
+.concept[data-root="true"] {
+  background: var(--root);
+  color: var(--on-brand);
+  border-color: var(--root);
+  font-size: 18px;
+}
+.concept[data-active="true"] {
+  background: var(--brand);
+  color: var(--on-brand);
+  border-color: var(--brand);
+  box-shadow:
+    0 0 0 3px var(--paper),
+    0 0 0 4px var(--brand);
+}
+@media (max-width: 720px) {
+  .map-toolbar {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 10px 10px;
+  }
+  .map-toolbar .icon-button {
+    height: 40px;
+    min-height: 40px;
+    width: 37px;
+  }
+  .map-search {
+    order: 3;
+    width: 100%;
+  }
+  .map-tools {
+    padding: 6px 10px;
+  }
+  .map-tools .secondary {
+    padding-inline: 10px;
+    font-size: 13px;
+  }
+  .map-tools button[aria-pressed] {
+    padding: 9px;
+  }
+  .map-body {
+    flex-direction: column;
+  }
+  .map-inspector {
+    width: 100%;
+    border-left: none;
+    border-top: 1px solid var(--rule);
+    height: 45%;
+    padding: 8px 18px 22px;
+  }
+  .map-inspector > div:first-child {
+    margin-bottom: 4px;
+  }
+}
+@media (max-height: 460px) {
+  .map-toolbar {
+    padding-block: 3px;
+  }
+  .map-tools {
+    padding-block: 3px;
+  }
+  .map-inspector {
+    height: 60%;
+  }
+  .map-body:has(.map-inspector) .map-stage {
+    display: none;
+  }
+  .map-body .map-inspector {
+    width: 100%;
+    height: 100%;
+  }
+}

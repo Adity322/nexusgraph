@@ -8,13 +8,11 @@ export default function Toast({ toast, onClose }: { toast: ToastState; onClose: 
   return (
     <div
       role="status"
-      className={`fixed bottom-6 left-1/2 z-[70] flex -translate-x-1/2 items-center gap-3 rounded-md border px-4 py-3 text-sm shadow-2xl ${
-        ok
-          ? "border-emerald-400/30 bg-[#0b1713] text-emerald-200"
-          : "border-rose-400/30 bg-[#1a0d10] text-rose-200"
+      className={`fixed bottom-6 left-1/2 w-max max-w-[94vw] wrap-anywhere z-[70] flex -translate-x-1/2 items-center gap-3 rounded-md border px-4 py-3 text-sm shadow-lg ${
+        ok ? "border-brand/30 bg-panel text-brand" : "border-rose-400/30 bg-panel text-danger"
       }`}
     >
-      <span className={`h-2 w-2 rounded-full ${ok ? "bg-emerald-400" : "bg-rose-400"}`} />
+      <span className={`h-2 w-2 rounded-full ${ok ? "bg-brand" : "bg-rose-400"}`} />
       <span>{toast.msg}</span>
       {toast.action && (
         <button
@@ -22,7 +20,7 @@ export default function Toast({ toast, onClose }: { toast: ToastState; onClose: 
             toast.action!.onClick();
             onClose();
           }}
-          className="rounded border border-current px-2 py-0.5 text-xs font-semibold hover:bg-white/10"
+          className="rounded border border-current px-2 py-0.5 text-xs font-semibold hover:bg-rule"
         >
           {toast.action.label}
         </button>
